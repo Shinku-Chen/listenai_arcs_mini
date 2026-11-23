@@ -108,6 +108,24 @@ static void st7789p3_set_window(lisa_display_panel_t *panel, uint16_t x, uint16_
         .w = w,
         .h = h,
     };
+    /* ST7789 has 240 columns and 320 rows. Rotate the visible glass offset
+     * together with MADCTL; a 240-row panel needs +80 when MY is reversed. */
+    switch (panel->caps.orientation) {
+    case LISA_DISPLAY_ORIENTATION_90:
+        area.x_offset = CONFIG_PANEL_ST7789P3_Y_OFFSET;
+        area.y_offset = 240 - CONFIG_PANEL_ST7789P3_X_OFFSET - panel->caps.width;
+        break;
+    case LISA_DISPLAY_ORIENTATION_180:
+        area.x_offset = 240 - CONFIG_PANEL_ST7789P3_X_OFFSET - panel->caps.width;
+        area.y_offset = 320 - CONFIG_PANEL_ST7789P3_Y_OFFSET - panel->caps.height;
+        break;
+    case LISA_DISPLAY_ORIENTATION_270:
+        area.x_offset = 320 - CONFIG_PANEL_ST7789P3_Y_OFFSET - panel->caps.height;
+        area.y_offset = CONFIG_PANEL_ST7789P3_X_OFFSET;
+        break;
+    default:
+        break;
+    }
     panel_set_mem_area(panel, &area, x_coord, y_coord);
 
     panel_write_cmd_data(panel, LCD_CMD_CASET, 8, x_coord, sizeof(x_coord));
@@ -170,11 +188,42 @@ static int st7789p3_set_brightness(lisa_display_panel_t *panel, uint8_t brightne
 
 static int st7789p3_set_orientation(lisa_display_panel_t *panel, lisa_display_orientation_t orientation)
 {
-    panel->caps.orientation = orientation;
-    return LISA_DEVICE_OK;
+    uint8_t transform;
+    switch (orientation) {
+    case LISA_DISPLAY_ORIENTATION_0: transform = 0; break;
+    case LISA_DISPLAY_ORIENTATION_90: transform = MADCTL_MX | MADCTL_MV; break;
+    case LISA_DISPLAY_ORIENTATION_180: transform = MADCTL_MX | MADCTL_MY; break;
+    case LISA_DISPLAY_ORIENTATION_270: transform = MADCTL_MY | MADCTL_MV; break;
+    default: return LISA_DEVICE_ERR_INVALID;
+    }
+    /* Preserve the panel-specific mirror and RGB/BGR order from attach. */
+    const uint8_t *seq = panel->init_params ? panel->init_params : init_sequence;
+    size_t size = panel->init_params ? panel->init_params_len : sizeof(init_sequence);
+    uint8_t base_madctl = 0;
+    for (size_t i = 0; i + 2 <= size;) {
+        uint8_t cmd = seq[i++];
+        uint8_t len = seq[i++];
+        if (len > size - i) {
+            break;
+        }
+        if (cmd == LCD_CMD_MADCTL && len == 1) {
+            base_madctl = seq[i];
+        }
+        i += len;
+    }
+    if ((base_madctl & MADCTL_MV) && (transform & MADCTL_MV)) {
+        transform ^= MADCTL_MX | MADCTL_MY;
+    }
+    uint8_t madctl = base_madctl ^ transform;
+    int ret = panel_write_cmd_data(panel, LCD_CMD_MADCTL, 8, &madctl, 1);
+    if (ret == LISA_DEVICE_OK) {
+        panel->caps.orientation = orientation;
+    }
+    return ret;
 }
 
 const lisa_display_panel_driver_t lisa_display_st7789p3_driver = {
+    .hardware_rotation = true,
     .init             = st7789p3_init,
     .write            = st7789p3_write,
     .blanking_on      = st7789p3_blanking_on,

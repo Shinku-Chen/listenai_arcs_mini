@@ -78,6 +78,9 @@
 #include "sd_music_scanner.h"
 #include "sd_music_http.h"
 
+/* Keep the service independent of the miniapp/LVGL header stack. */
+extern bool miniapp_ai_recording_active(void);
+
 /* platform.c 暴露的 SD 卡挂载结构体访问器，用于运行时卸载/重新挂载 */
 extern struct lsfs_mount_t *platform_sd_mount_get(void);
 
@@ -1272,5 +1275,5 @@ bool service_sd_music_is_card_ready(void)
 
 bool app_voice_interaction_blocked(void)
 {
-    return service_sd_music_is_syncing();
+    return service_sd_music_is_syncing() || miniapp_ai_recording_active();
 }

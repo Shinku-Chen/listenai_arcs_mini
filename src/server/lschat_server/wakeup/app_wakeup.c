@@ -19,6 +19,7 @@
 #include "voice_cloud.h"
 #include "app_wakeup_debug.h"
 #include "app_wakeup.h"
+#include "miniapp_ai.h"
 
 #define TAG "app_wakeup"
 #include "lisa_log.h"
@@ -935,7 +936,7 @@ static void wakeup_out_stream_to_cloud(uint8_t *data, int len)
 
         /* Apply +6dB gain (x2) to clean audio before sending to cloud ASR */
         for (int i = 0; i < UAS_REC_FRM_SAMPS; i++) {
-            int32_t sample = (int32_t)algo_out[i] << 1;
+            int32_t sample = (int32_t)algo_out[i] * 2;
             if (sample > SHRT_MAX) {
                 sample = SHRT_MAX;
             } else if (sample < SHRT_MIN) {
@@ -958,6 +959,9 @@ static void wakeup_out_stream_to_cloud(uint8_t *data, int len)
         if (peak > 0U) {
             s_audio_diag.cloud_non_silent_frames_since_wake++;
         }
+        /* Miniapp ASR uses the same clean mono stream as normal conversation.
+         * Feeding raw ADC here as well would upload each interval twice. */
+        miniapp_ai_audio_feed_mono(algo_out, UAS_REC_FRM_SAMPS);
         if (voice_cloud_chat_send_audio((uint8_t *)algo_out,
                                         LS_RECORD_ONE_CHNNEL_SIZE) != 0) {
             s_audio_diag.cloud_send_failures_since_wake++;

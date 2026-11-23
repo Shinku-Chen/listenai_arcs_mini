@@ -27,7 +27,7 @@ static const app_player_focus_channel_config_t *s_focus_configs = NULL;
 static int s_focus_config_count = 0;
 
 // 前向声明
-static void __audio_focus_change_bridge(focus_state_e state, int by_which_id, void *user_data);
+static void __audio_focus_change_bridge(focus_state_e state, int by_which_id, void *user_data, uint32_t revision);
 extern app_player_t *__find_player_by_focus_channel_id(int focus_channel_id);
 
 static int __find_focus_config_index_by_name(const char *name)
@@ -92,11 +92,14 @@ static int __execute_focus_loss_policy(app_player_t *player, app_player_focus_lo
 /**
  * @brief 焦点变化回调桥接函数
  */
-static void __audio_focus_change_bridge(focus_state_e state, int by_which_id, void *user_data)
+static void __audio_focus_change_bridge(focus_state_e state, int by_which_id, void *user_data, uint32_t revision)
 {
     app_player_t *player = (app_player_t *)user_data;
     if (!player) {
         LISA_LOGE(TAG, "Focus callback: player is NULL");
+        return;
+    }
+    if (!listen_audiomgr_is_current(s_audio_focus_mgr, player->focus_channel_id, state, revision)) {
         return;
     }
 
@@ -140,6 +143,45 @@ static void __audio_focus_change_bridge(focus_state_e state, int by_which_id, vo
 
     // 如果用户回调返回 false，执行默认策略
     if (!handled) {
+        /* User callbacks may query operation_lock, so never hold core_lock
+         * while invoking them. Default decoder actions are checked again
+         * under core_lock: a newer policy either ran first (drop this one),
+         * or runs after this action, before its requester starts playback. */
+        bool self_release = by_which_player == player && state != FOREGROUND;
+        bool user_release = player->user_initiated_stop && state != FOREGROUND;
+        if (self_release || user_release) {
+            player->last_focus_state = app_player_focus_get_state(player);
+            return;
+        }
+        app_player_focus_loss_policy_t policy = state == BACKGROUND ? player->behavior.on_background :
+                                                                     player->behavior.on_focus_lost;
+        if (state != FOREGROUND && policy == APP_PLAYER_FOCUS_LOSS_PAUSE) {
+            /* core_play owns core_lock during network preparation. Serialize
+             * this fast path with PREPARED, without waiting for that lock. */
+            PLAYER_MUTEX_LOCK(player->cancel_lock, LISA_OS_WAIT_FOREVER);
+            PlayerState decoder_state = lisa_player_get_state(player->hld);
+            if (player->is_preparing || decoder_state == PLAYER_ST_READY_TO_PLAY ||
+                decoder_state == PLAYER_ST_PREPARED) {
+                if (listen_audiomgr_is_current(s_audio_focus_mgr, player->focus_channel_id, state, revision)) {
+                    player->paused_by_focus = true;
+                    player->pause_preparing = !player->stop_preparing_requested &&
+                                             !__app_player_play_cancelled_locked(player);
+                    LISA_LOGI(TAG, "Core pause: %s deferred before playback", player->name);
+                }
+                PLAYER_MUTEX_UNLOCK(player->cancel_lock);
+                player->last_focus_state = app_player_focus_get_state(player);
+                return;
+            }
+            PLAYER_MUTEX_UNLOCK(player->cancel_lock);
+        }
+        PLAYER_MUTEX_LOCK(player->core_lock, LISA_OS_WAIT_FOREVER);
+        PLAYER_MUTEX_LOCK(player->cancel_lock, LISA_OS_WAIT_FOREVER);
+        bool current = listen_audiomgr_is_current(s_audio_focus_mgr, player->focus_channel_id, state, revision);
+        PLAYER_MUTEX_UNLOCK(player->cancel_lock);
+        if (!current) {
+            PLAYER_MUTEX_UNLOCK(player->core_lock);
+            return;
+        }
         // 检查是否是用户主动调用stop/pause导致的焦点释放
         if (player->user_initiated_stop &&
             (app_state == APP_PLAYER_FOCUS_BACKGROUND || app_state == APP_PLAYER_FOCUS_NONE)) {
@@ -165,10 +207,28 @@ static void __audio_focus_change_bridge(focus_state_e state, int by_which_id, vo
                 lisa_mem_free(url);
             } else if (player->paused_by_focus) {
                 LISA_LOGI(TAG, "Player %s: auto-resuming from focus pause", player->name);
+                /* A newer loss can use the preparation fast path even while
+                 * we own core_lock. Pin PREPARED -> PLAYING with cancel_lock,
+                 * just as the decoder's PREPARED callback does. A normal
+                 * synchronous resume must release it before waiting for the
+                 * decoder's PLAYING callback. */
+                PLAYER_MUTEX_LOCK(player->cancel_lock, LISA_OS_WAIT_FOREVER);
+                if (!listen_audiomgr_is_current(s_audio_focus_mgr, player->focus_channel_id, state, revision)) {
+                    PLAYER_MUTEX_UNLOCK(player->cancel_lock);
+                    PLAYER_MUTEX_UNLOCK(player->core_lock);
+                    return;
+                }
+                bool prepared_resume = player->pause_preparing;
+                if (!prepared_resume) {
+                    PLAYER_MUTEX_UNLOCK(player->cancel_lock);
+                }
                 player->paused_by_focus = false;
 
                 // 使用核心层同步恢复，确保操作完成，不操作焦点（PA控制由PLAYING事件回调处理）
                 app_player_core_resume_sync(player);
+                if (prepared_resume) {
+                    PLAYER_MUTEX_UNLOCK(player->cancel_lock);
+                }
             }
         } else if (app_state == APP_PLAYER_FOCUS_BACKGROUND) {
             // 变为后景：执行 on_background 策略
@@ -177,12 +237,13 @@ static void __audio_focus_change_bridge(focus_state_e state, int by_which_id, vo
             // 失去焦点：执行 on_focus_lost 策略
             __execute_focus_loss_policy(player, player->behavior.on_focus_lost);
         }
+        PLAYER_MUTEX_UNLOCK(player->core_lock);
     } else {
         LISA_LOGI(TAG, "Player %s: focus change handled by user callback", player->name);
     }
 
     // 更新上一次焦点状态
-    player->last_focus_state = app_state;
+    player->last_focus_state = app_player_focus_get_state(player);
 }
 
 /**
@@ -273,7 +334,7 @@ int app_player_focus_register(app_player_t *player, const char *name)
     }
 
     // 注册通道
-    int ret = listen_audiomgr_register_channel(
+    int ret = listen_audiomgr_register_channel_revision(
         s_audio_focus_mgr,
         channel_id,
         name,
@@ -361,6 +422,20 @@ int app_player_focus_release(app_player_t *player, bool is_user_initiated)
     }
 
     return -1;
+}
+
+void app_player_focus_release_deferred(app_player_t *player, listen_audiomgr_notifications_t *notifications)
+{
+    notifications->count = 0;
+    if (s_audio_focus_mgr && player->focus_channel_id >= 0) {
+        listen_audiomgr_release_channel_deferred(s_audio_focus_mgr, player->focus_channel_id, notifications);
+    }
+    player->user_initiated_stop = false;
+}
+
+void app_player_focus_dispatch(const listen_audiomgr_notifications_t *notifications)
+{
+    listen_audiomgr_dispatch(s_audio_focus_mgr, notifications);
 }
 
 /**

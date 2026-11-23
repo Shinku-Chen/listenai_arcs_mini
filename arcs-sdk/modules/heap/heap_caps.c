@@ -554,6 +554,15 @@ HEAP_IRAM_ATTR void *heap_caps_aligned_alloc(size_t alignment, size_t size, uint
     return ret;
 }
 
+HEAP_IRAM_ATTR void *heap_caps_aligned_alloc_try(size_t alignment, size_t size, uint32_t caps)
+{
+    if (!alignment || (alignment & (alignment - 1)) != 0 || !size ||
+        size > MULTI_HEAP_REMOVE_BLOCK_OWNER_SIZE(HEAP_SIZE_MAX)) {
+        return NULL;
+    }
+    return heap_caps_aligned_alloc_base(alignment, size, caps);
+}
+
 HEAP_IRAM_ATTR void heap_caps_aligned_free(void *ptr)
 {
     heap_caps_free(ptr);

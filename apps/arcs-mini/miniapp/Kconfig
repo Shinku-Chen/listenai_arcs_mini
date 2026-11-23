@@ -2,7 +2,9 @@ menuconfig MINIAPP
     bool "Lua miniapps"
     default y
     help
-      Run cloud-delivered Lua source in PSRAM. Source is transient; bounded app data can be saved in KV.
+      Store the latest Lua application in Flash and execute it with a bounded
+      Lua VM. Support desktop quadruple-click restore. Bounded
+      app data is saved separately in KV.
 
 if MINIAPP
 
@@ -12,10 +14,9 @@ config MINIAPP_ADB_DEBUG
     default y
     help
       Register a small sync service for /miniapp/<id>.lua only. Receive
-      source in PSRAM and start it without a filesystem or cloud download.
-      Keep the active source for adb pull /miniapp/miniapp.lua. The source
-      snapshot uses at most MINIAPP_SOURCE_MAX_BYTES plus a small header;
-      an in-progress pull retains its snapshot across replacement or exit.
+      source in a temporary buffer and install it in Flash without a filesystem.
+      Read adb pull /miniapp/miniapp.lua directly from the installed Flash
+      record, including after exit or reboot, without a resident source copy.
       Full ADB sync must stay disabled because both use the sync service.
 
 config MINIAPP_SOURCE_MAX_BYTES

@@ -55,14 +55,16 @@
 //----page0 subsample control (GC0328 datasheet)-----
 #define P0_SUBSAMPLE_RATIO              0x59    // [7:4] row ratio, [3:0] col ratio
                                                 //   0x11=1/1, 0x22=1/2, 0x33=1/3, ...
-#define P0_SUBSAMPLE_MODE               0x5A    // [5] row subsample enable
-                                                // [4] col subsample enable
+#define P0_SUBSAMPLE_MODE               0x5A    // [5] use/cut row selection
+                                                // [4] use/cut col selection
                                                 // [3] vacancy_zero_mode
                                                 // [2] remove_00_mode
                                                 // [1] neighbor average mode
                                                 // [0] subsample_extend_opclk
-#define P0_SUBSAMPLE_MODE_ROW_EN        (1 << 5)
-#define P0_SUBSAMPLE_MODE_COL_EN        (1 << 4)
+#define P0_SUBSAMPLE_ROW_N1             0x5B
+#define P0_SUBSAMPLE_COL_N4             0x62
+#define P0_SUBSAMPLE_MODE_USE_ROW        (1 << 5)
+#define P0_SUBSAMPLE_MODE_USE_COL        (1 << 4)
 #define P0_SUBSAMPLE_MODE_NEIGHBOR_AVG  (1 << 1)
 #define P0_SUBSAMPLE_MODE_EXTEND_PCLK   (1 << 0)
 

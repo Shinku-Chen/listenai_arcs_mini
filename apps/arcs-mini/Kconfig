@@ -8,6 +8,13 @@ orsource "../../apps-ui/Kconfig"
 
 rsource "miniapp/Kconfig"
 
+config CAMERA_PREVIEW_NATIVE_SIZE
+    bool
+    default y
+    help
+      Transform live frames directly to their on-screen size. Capture a full
+      QVGA image separately when taking the photo.
+
 config CP_FIRMWARE_COMPAT
     bool "Embed CP PSRAM range"
     default y

@@ -70,6 +70,13 @@ static int __lisa_player_core_callback_handler(PlayerEvt evt, int arg1, int arg2
                 PLAYER_MUTEX_UNLOCK(player->cancel_lock);
                 break;
             }
+            if (player->pause_preparing) {
+                /* A focus loss can arrive while core_play owns core_lock.
+                 * Keep PREPARED silent until the matching resume request. */
+                lisa_semaphore_give(player->preparing_sem);
+                PLAYER_MUTEX_UNLOCK(player->cancel_lock);
+                break;
+            }
             /* Enable the PA before the decoder can submit its first PCM frame. */
             __app_player_pa_acquire(player);
             PlayerErr play_ret = lisa_player_play(player->hld);
@@ -311,21 +318,34 @@ int app_player_core_pause(app_player_t *player)
 
     LISA_LOGI(TAG, "Core pause sync: %s", player->name);
 
+    /* core_play holds core_lock throughout network preparation. Record the
+     * pause before waiting for that lock, serialized with PREPARED auto-play. */
+    PLAYER_MUTEX_LOCK(player->cancel_lock, LISA_OS_WAIT_FOREVER);
+    PlayerState state = lisa_player_get_state(player->hld);
+    if (player->is_preparing || state == PLAYER_ST_READY_TO_PLAY ||
+        state == PLAYER_ST_PREPARED) {
+        player->pause_preparing = !player->stop_preparing_requested &&
+                                 !__app_player_play_cancelled_locked(player);
+        PLAYER_MUTEX_UNLOCK(player->cancel_lock);
+        LISA_LOGI(TAG, "Core pause: %s deferred before playback", player->name);
+        return 0;
+    }
+    PLAYER_MUTEX_UNLOCK(player->cancel_lock);
+
     PLAYER_MUTEX_LOCK(player->core_lock, LISA_OS_WAIT_FOREVER);
 
     // 检查当前状态，如果已经是PAUSED，无需重复pause
-    PlayerState state = lisa_player_get_state(player->hld);
+    state = lisa_player_get_state(player->hld);
     if (state == PLAYER_ST_PAUSED) {
         LISA_LOGI(TAG, "Core pause sync: %s already paused, skip", player->name);
         PLAYER_MUTEX_UNLOCK(player->core_lock);
         return 0;
     }
 
-    // 如果正在准备中，设置pause_preparing标志
-    if (player->is_preparing) {
-        player->pause_preparing = true;
+    /* Stop/completion may win while waiting for core_lock. Only PLAYING can
+     * produce the PAUSED event; never pause/reset a cancelled PREPARED track. */
+    if (state != PLAYER_ST_PLAYING) {
         PLAYER_MUTEX_UNLOCK(player->core_lock);
-        LISA_LOGI(TAG, "Core pause sync: %s preparing, set pause_preparing flag", player->name);
         return 0;
     }
 
@@ -336,6 +356,7 @@ int app_player_core_pause(app_player_t *player)
     PlayerErr ret = lisa_player_pause(player->hld);
     if (ret != PLAYER_OK) {
         LISA_LOGE(TAG, "Core pause sync failed: lisa_player_pause error %d", ret);
+        __app_player_schedule_pause_cleanup(player);
         PLAYER_MUTEX_UNLOCK(player->core_lock);
         return -1;
     }
@@ -344,11 +365,10 @@ int app_player_core_pause(app_player_t *player)
     LISA_LOGI(TAG, "Core pause sync: waiting for PAUSED event...");
     ret = lisa_semaphore_take(player->pause_sem, SEMAPHORE_WAIT_TIMEOUT_MS);
 
-    // 如果信号量超时，执行 reset 并返回 error 事件
+    // Report failure without synchronously resetting an uncertain decoder state.
     if (ret != LISA_OK) {
         LISA_LOGE(TAG, "Core pause sync failed: wait pause timeout");
-        lisa_player_reset(player->hld);
-        __enqueue_callback_event(player, APP_PLAYER_EVENT_ERROR);
+        __app_player_schedule_pause_cleanup(player);
         PLAYER_MUTEX_UNLOCK(player->core_lock);
         return -1;
     }
@@ -372,6 +392,10 @@ int app_player_core_resume(app_player_t *player)
     LISA_LOGI(TAG, "Core resume: %s", player->name);
 
     PLAYER_MUTEX_LOCK(player->core_lock, LISA_OS_WAIT_FOREVER);
+    if (__app_player_play_cancelled(player)) {
+        PLAYER_MUTEX_UNLOCK(player->core_lock);
+        return -1;
+    }
 
     // 如果是在准备阶段被暂停的，清除pause_preparing标志并开始播放
     if (player->pause_preparing) {
@@ -414,6 +438,10 @@ int app_player_core_resume_sync(app_player_t *player)
     LISA_LOGI(TAG, "Core resume sync: %s", player->name);
 
     PLAYER_MUTEX_LOCK(player->core_lock, LISA_OS_WAIT_FOREVER);
+    if (__app_player_play_cancelled(player)) {
+        PLAYER_MUTEX_UNLOCK(player->core_lock);
+        return -1;
+    }
 
     // 如果是在准备阶段被暂停的，清除pause_preparing标志并开始播放
     if (player->pause_preparing) {
@@ -488,10 +516,11 @@ int app_player_core_stop_sync(app_player_t *player)
      * cannot stop/reset directly from PREPARED. Use the same silent drain as
      * play_ex: do not acquire PA or publish its intermediate PLAYING event. */
     if (lisa_player_get_state(player->hld) == PLAYER_ST_PREPARED) {
+        bool was_draining = player->drain_in_progress;
         player->drain_in_progress = true;
         int drain_ret = lisa_player_play(player->hld);
         if (drain_ret == PLAYER_OK) drain_ret = lisa_player_stop_sync(player->hld);
-        player->drain_in_progress = false;
+        player->drain_in_progress = was_draining;
         if (drain_ret != PLAYER_OK) {
             LISA_LOGW(TAG, "Core stop: prepared drain failed: %d", drain_ret);
             PLAYER_MUTEX_UNLOCK(player->core_lock);
@@ -499,7 +528,9 @@ int app_player_core_stop_sync(app_player_t *player)
         }
         player->is_preparing = false;
         player->pause_preparing = false;
-        __enqueue_callback_event(player, APP_PLAYER_EVENT_STOPPED);
+        if (!player->drain_in_progress) {
+            __enqueue_callback_event(player, APP_PLAYER_EVENT_STOPPED);
+        }
         PLAYER_MUTEX_UNLOCK(player->core_lock);
         return 0;
     }
@@ -510,7 +541,9 @@ int app_player_core_stop_sync(app_player_t *player)
 
         // 无效状态下执行该函数会卡住
         // lisa_player_reset(player->hld);
-        __enqueue_callback_event(player, APP_PLAYER_EVENT_STOPPED);
+        if (!player->drain_in_progress) {
+            __enqueue_callback_event(player, APP_PLAYER_EVENT_STOPPED);
+        }
 
         PLAYER_MUTEX_UNLOCK(player->core_lock);
         return -1;

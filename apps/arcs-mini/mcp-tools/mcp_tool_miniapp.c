@@ -223,6 +223,7 @@ static cJSON *miniapp_install_call(const char *id, const char *name, cJSON *args
         cJSON_IsNumber(size) && isfinite(size->valuedouble) &&
         size->valuedouble >= 1 && size->valuedouble <= MINIAPP_SOURCE_MAX &&
         size->valuedouble == (uint32_t)size->valuedouble;
+    if (valid && !miniapp_app_id_valid(job->package.id)) valid = false;
     if (valid) {
         const char *host = NULL;
         if (strncmp(job->url, "https://", 8) == 0) host = job->url + 8;

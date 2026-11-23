@@ -13,12 +13,17 @@ listenai_add_linker_scatter(SCATZERO .miniapp.psram.bss)
 set(MINIAPP_LUA_DIR ${PROJECT_TOP_DIR}/arcs-sdk/samples/subsys/lua/lua_binding_lvgl/components/lua)
 
 listenai_library_sources(
+    miniapp_api.c
+    miniapp_store.c
     miniapp_storage.c
     miniapp_actions.c
     miniapp_runtime.c
     miniapp_lua_screen.c
     miniapp_synth.c
     miniapp_audio.c
+    miniapp_ai.c
+    miniapp_asr.c
+    miniapp_fs.c
     miniapp_ui.c
     miniapp_draw.c
 )

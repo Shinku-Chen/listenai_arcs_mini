@@ -14,6 +14,10 @@ $ListenAiToolsZip = "listenai-tools-windows-v0.1.0.zip"
 $ListenAiToolsUrl = "https://listenai-firmware-delivery.oss-cn-beijing.aliyuncs.com/ARCS/tools/dev-tools/windows-amd64/$ListenAiToolsVersion/$ListenAiToolsZip"
 $ToolchainZip = "nuclei_riscv_newlibc_prebuilt_win64_2025.10_slim.zip"
 $ToolchainUrl = "https://listenai-firmware-delivery.oss-cn-beijing.aliyuncs.com/ARCS/tools/toolchain/windows-amd64/$ToolchainZip"
+$LisemVersion = "1.4.2"
+$LisemZip = "Lisem-windows-x86_64.zip"
+$LisemUrl = "http://listenai-firmware-delivery.oss-cn-beijing.aliyuncs.com/ARCS/solution/lisem/$LisemVersion/$LisemZip"
+$LisemSha256 = "4243fdb1306b710d26a43e62ed76e4a813234b45a4f293d6b1f091e4c8c9bd40"
 
 function Write-EnvOk($Message) {
     Write-Host "  [OK]   $Message"
@@ -126,6 +130,79 @@ function Install-Toolchain($InstallRoot, $Force) {
     Write-EnvOk "GCC toolchain installed"
 }
 
+function Test-Lisem($Path = $LisemPath) {
+    $cli = Join-Path $Path "lisem.exe"
+    if (-not (Test-Path -LiteralPath $cli)) { return $false }
+    try {
+        & $cli --version *> $null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
+}
+
+function Install-Lisem($InstallRoot, $Force) {
+    if ((-not $Force) -and (Test-Lisem)) {
+        Write-EnvOk "Lisem already installed"
+        return
+    }
+
+    $hostArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    if ($hostArch -ne "AMD64") {
+        throw "No Lisem download configured for Windows $hostArch"
+    }
+
+    $installRootPath = [System.IO.Path]::GetFullPath($InstallRoot)
+    $tempDir = Join-Path $installRootPath (".lisem-install." + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force $tempDir | Out-Null
+    try {
+        $zipPath = Join-Path $tempDir $LisemZip
+        Write-EnvInfo "Downloading Lisem ${LisemVersion}: $LisemUrl"
+        Invoke-DownloadFile $LisemUrl $zipPath
+        if ((Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash -ne $LisemSha256) {
+            throw "Lisem SHA-256 verification failed"
+        }
+
+        $unpackPath = Join-Path $tempDir "unpack"
+        Write-EnvInfo "Extracting Lisem to $LisemPath"
+        Expand-Archive -LiteralPath $zipPath -DestinationPath $unpackPath -Force
+        $candidates = @($unpackPath) + @(Get-ChildItem -LiteralPath $unpackPath -Directory | Select-Object -ExpandProperty FullName)
+        $extractedRoot = $null
+        foreach ($candidate in $candidates) {
+            if (Test-Lisem $candidate) {
+                $extractedRoot = $candidate
+                break
+            }
+        }
+        if (-not $extractedRoot) {
+            throw "Lisem package is invalid or cannot run"
+        }
+
+        $backupPath = $null
+        if (Test-Path -LiteralPath $LisemPath) {
+            $backupPath = "$LisemPath.backup.$([Guid]::NewGuid().ToString('N'))"
+            Move-Item -LiteralPath $LisemPath -Destination $backupPath
+            Write-EnvInfo "Previous Lisem backed up to $backupPath"
+        }
+        try {
+            Move-Item -LiteralPath $extractedRoot -Destination $LisemPath
+        } catch {
+            if ($backupPath) {
+                Move-Item -LiteralPath $backupPath -Destination $LisemPath
+            }
+            throw
+        }
+        Write-EnvOk "Lisem $LisemVersion installed: $LisemPath"
+    } finally {
+        # Only remove the staging directory created within the selected tools root.
+        $tempParent = [System.IO.Path]::GetFullPath((Split-Path -Parent $tempDir))
+        if ($tempParent.TrimEnd('\') -ne $installRootPath.TrimEnd('\')) {
+            throw "Unexpected Lisem staging path: $tempDir"
+        }
+        Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Add-ToPath($PathItem) {
     if ((Test-Path $PathItem) -and (($env:Path -split ";") -notcontains $PathItem)) {
         $env:Path = "$PathItem;$env:Path"
@@ -147,7 +224,7 @@ function Show-Help() {
     Write-Host ""
     Write-Host "Usage:"
     Write-Host "  .\env.ps1          Check and set current PowerShell environment"
-    Write-Host "  .\env.ps1 setup    Re-download tools and set environment"
+    Write-Host "  .\env.ps1 setup    Re-download tools and Lisem; set environment"
     Write-Host "  .\env.ps1 check    Print environment status"
     Write-Host "  .\env.ps1 info     Print paths"
     Write-Host "  .\env.ps1 -ForceSubst  Map SDK root to R: before setting environment"
@@ -185,17 +262,21 @@ $ListenAiHome = if ($env:LISTENAI_HOME) {
 }
 $ToolsPath = Join-Path $ListenAiHome "listenai-tools"
 $ToolchainPath = Join-Path $ListenAiHome "gcc"
+$LisemPath = Join-Path $ListenAiHome "lisem"
 
 $env:ARCS_BASE = Convert-ToCMakePath $SdkRoot
 $env:LISTENAI_TOOLS_PATH = Convert-ToCMakePath $ToolsPath
 $env:NUCLEI_TOOLCHAIN_PATH = Convert-ToCMakePath $ToolchainPath
+$env:LISEM_PATH = Convert-ToCMakePath $LisemPath
 
 if ($Command -eq "setup") {
     Install-Toolchain $ListenAiHome $true
     Install-ListenAiTools $ListenAiHome $true
+    Install-Lisem $ListenAiHome $true
 } elseif ($Command -ne "check" -and $Command -ne "info") {
     Install-Toolchain $ListenAiHome $false
     Install-ListenAiTools $ListenAiHome $false
+    Install-Lisem $ListenAiHome $false
 }
 
 Add-ToPath (Join-Path $ToolchainPath "bin")
@@ -203,6 +284,7 @@ Add-ToPath (Join-Path $ToolsPath "cmake\bin")
 Add-ToPath (Join-Path $ToolsPath "ninja")
 Add-ToPath (Join-Path $ToolsPath "kconfig")
 Add-ToPath (Join-Path $ToolsPath "menuconfig")
+Add-ToPath $LisemPath
 
 if ($Command -eq "check") {
     if (Test-Toolchain $ToolchainPath) {
@@ -216,10 +298,17 @@ if ($Command -eq "check") {
     } else {
         Write-EnvWarn "listenai-tools not found: $ToolsPath"
     }
+
+    if (Test-Lisem) {
+        Write-EnvOk "Lisem ready"
+    } else {
+        Write-EnvWarn "Lisem not found: $LisemPath (run .\env.ps1 to install)"
+    }
 }
 
 if (($Command -eq "info") -or ($Command -eq "check") -or ($Command -eq "")) {
     Write-Host "ARCS_BASE=$env:ARCS_BASE"
     Write-Host "LISTENAI_TOOLS_PATH=$env:LISTENAI_TOOLS_PATH"
     Write-Host "NUCLEI_TOOLCHAIN_PATH=$env:NUCLEI_TOOLCHAIN_PATH"
+    Write-Host "LISEM_PATH=$env:LISEM_PATH"
 }

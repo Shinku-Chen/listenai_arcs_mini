@@ -1,6 +1,7 @@
 #include "miniapp.h"
 #include "miniapp_synth.h"
 #include "miniapp_audio.h"
+#include "miniapp_ai.h"
 #include "miniapp_lua_screen.h"
 
 #include <stdio.h>
@@ -9,6 +10,11 @@
 #include "cJSON.h"
 #include "listen_system.h"
 #include "miniapp_storage.h"
+#include "miniapp_store.h"
+#if MINIAPP_HAS_SCREEN
+#include "lisa_ui_nav_scr.h"
+#include "apps/llm/lisa_ui_nav_scr_ids.h"
+#endif
 #include "miniapp_actions.h"
 #include <string.h>
 
@@ -45,6 +51,7 @@
 typedef enum {
     MINIAPP_EVENT_INSTALL,
     MINIAPP_EVENT_CLICK,
+    MINIAPP_EVENT_LONG_HOLD,
     MINIAPP_EVENT_EXIT,
     MINIAPP_EVENT_DESCRIBE,
     MINIAPP_EVENT_ACTION,
@@ -55,6 +62,7 @@ typedef struct {
     char button_id[16];
     void *request;
     uint32_t generation;
+    bool camera_input;
 } miniapp_event_t;
 
 typedef struct {
@@ -96,14 +104,30 @@ struct miniapp_http_request {
     uint32_t generation;
     bool cancelled;
     bool queued;
+    bool worker_busy;
     char url[URL_MAX_LENGTH];
     char headers[MINIAPP_HTTP_MAX_HEADER_BYTES + 1u];
     char *body;
     size_t body_len;
+    uint32_t body_blob_id;
+    bool body_supplied;
     lisa_http_method_e method;
     uint32_t timeout_ms;
     size_t max_response_bytes;
     bool complete;
+    bool stream_upload;
+    bool stream_ready;
+    bool stream_ready_event;
+    bool stream_finished;
+    bool stream_finish_requested;
+    bool stream_writable_event;
+    bool stream_event_writable;
+    bool stream_timeout_pending;
+    bool stream_worker_busy;
+    size_t stream_bytes;
+    TickType_t stream_started;
+    TickType_t stream_last_write;
+    HTTP_SESSION_HANDLE stream_handle;
     miniapp_http_response_t response;
 };
 
@@ -117,6 +141,7 @@ typedef struct {
     uint32_t cpu_limit;
 #endif
     bool validating;
+    uint8_t api_version;
     uint32_t http_generation;
     bool synth_paused;
     bool faulted, retiring, storage_read;
@@ -141,11 +166,15 @@ typedef struct {
     char audio_state[MINIAPP_AUDIO_STATE_MAX];
 } miniapp_vm_t;
 
+static void miniapp_set_deadline(miniapp_vm_t *vm, uint32_t milliseconds);
+
 typedef struct {
     const miniapp_package_t *package;
     const char *source;
     SemaphoreHandle_t done;
     int result;
+    bool require_desktop;
+    bool persist;
     char error[128];
 } miniapp_request_t;
 
@@ -177,55 +206,6 @@ static uint32_t s_install_generation;
 static uint32_t s_tts_next_id = 1;
 static uint32_t s_tts_worker_id;
 static miniapp_tts_job_t *s_tts_requests[MINIAPP_TTS_RESULT_SLOTS];
-
-#ifdef CONFIG_MINIAPP_ADB_DEBUG
-struct miniapp_source {
-    unsigned refs;
-    size_t size;
-    char data[];
-};
-static miniapp_source_t *s_source;
-
-miniapp_source_t *miniapp_source_acquire(void)
-{
-    taskENTER_CRITICAL();
-    miniapp_source_t *source = s_active ? s_source : NULL;
-    if (source) {
-        ++source->refs;
-    }
-    taskEXIT_CRITICAL();
-    return source;
-}
-
-void miniapp_source_release(miniapp_source_t *source)
-{
-    if (!source) {
-        return;
-    }
-    taskENTER_CRITICAL();
-    bool last = --source->refs == 0;
-    taskEXIT_CRITICAL();
-    if (last) {
-        lisa_mem_free(source);
-    }
-}
-
-const char *miniapp_source_data(const miniapp_source_t *source, size_t *size)
-{
-    *size = source->size;
-    return source->data;
-}
-
-static void miniapp_source_replace(miniapp_source_t *source)
-{
-    taskENTER_CRITICAL();
-    miniapp_source_t *previous = s_source;
-    s_source = source;
-    taskEXIT_CRITICAL();
-    miniapp_source_release(previous);
-}
-#endif
-
 static void miniapp_tts_cloud_event(sessions_event_e event, void *data, uint32_t size, void *user)
 {
     miniapp_tts_job_t *job = user;
@@ -388,6 +368,28 @@ static miniapp_vm_t *miniapp_vm_get(lua_State *L)
     return *(miniapp_vm_t **)lua_getextraspace(L);
 }
 
+static void miniapp_lua_update_screen_metrics(lua_State *L);
+
+int miniapp_runtime_set_fullscreen(lua_State *L, bool enabled)
+{
+    miniapp_vm_t *vm = miniapp_vm_get(L);
+    if (!vm) return luaL_error(L, "miniapp runtime unavailable");
+    if (vm->scene.presented) {
+        lua_pushboolean(L, false);
+        lua_newtable(L);
+        lua_pushliteral(L, "invalid_state"); lua_setfield(L, -2, "code");
+        lua_pushliteral(L, "fullscreen must be set before the first present"); lua_setfield(L, -2, "message");
+        return 2;
+    }
+    vm->scene.fullscreen = enabled;
+    if (!vm->validating) {
+        miniapp_ui_set_status_bar_visible(!enabled);
+    }
+    miniapp_lua_update_screen_metrics(L);
+    lua_pushboolean(L, true);
+    return 1;
+}
+
 static lua_Integer miniapp_integer(lua_State *L, int index, lua_Integer min, lua_Integer max)
 {
     lua_Integer value = luaL_checkinteger(L, index);
@@ -401,10 +403,58 @@ static int miniapp_lua_screen_present(lua_State *L)
 {
     miniapp_vm_t *vm = miniapp_vm_get(L);
     vm->present_count++;
+    vm->scene.presented = true;
     miniapp_scene_copy(&vm->presented_scene, &vm->scene);
     if (!vm->validating && miniapp_ui_present(&vm->scene) != 0) {
         s_status.dropped_frames++;
     }
+    return 0;
+}
+
+static void miniapp_lua_update_screen_metrics(lua_State *L)
+{
+#if MINIAPP_HAS_SCREEN
+    miniapp_vm_t *vm = miniapp_vm_get(L);
+    int status_bar_height = vm && vm->scene.fullscreen ? 0 :
+        (miniapp_ui_status_bar_enabled() ? MINIAPP_STATUS_BAR_HEIGHT : 0);
+    lua_getglobal(L, "app");
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        return;
+    }
+    lua_pushinteger(L, status_bar_height);
+    lua_setfield(L, -2, "status_bar_height");
+    lua_pushinteger(L, MINIAPP_SCREEN_WIDTH);
+    lua_setfield(L, -2, "width");
+    lua_pushinteger(L, MINIAPP_SCREEN_HEIGHT - status_bar_height);
+    lua_setfield(L, -2, "height");
+    lua_pushinteger(L, MINIAPP_SCREEN_WIDTH);
+    lua_setfield(L, -2, "window_width");
+    lua_pushinteger(L, MINIAPP_SCREEN_HEIGHT - status_bar_height);
+    lua_setfield(L, -2, "window_height");
+    lua_getfield(L, -1, "window");
+    if (lua_istable(L, -1)) {
+        lua_pushinteger(L, MINIAPP_SCREEN_WIDTH);
+        lua_setfield(L, -2, "width");
+        lua_pushinteger(L, MINIAPP_SCREEN_HEIGHT - status_bar_height);
+        lua_setfield(L, -2, "height");
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "status_bar");
+    if (lua_istable(L, -1)) {
+        lua_pushinteger(L, status_bar_height);
+        lua_setfield(L, -2, "height");
+    }
+    lua_pop(L, 2);
+#endif
+}
+
+static int miniapp_lua_screen_hide_status_bar(lua_State *L)
+{
+    miniapp_vm_t *vm = miniapp_vm_get(L);
+    if (!vm) return luaL_error(L, "miniapp runtime unavailable");
+    miniapp_ui_set_status_bar_visible(false);
+    miniapp_lua_update_screen_metrics(L);
     return 0;
 }
 
@@ -1109,9 +1159,29 @@ static void miniapp_http_free(miniapp_http_request_t *request,
         lisa_mem_free(response->body);
     }
     if (request) {
+        if (request->body_blob_id) {
+            miniapp_ai_blob_consumer_release(request->body_blob_id);
+            request->body_blob_id = 0;
+        }
         lisa_mem_free(request->body);
         lisa_mem_free(request);
     }
+}
+
+static bool miniapp_http_forbidden_header(const char *name, size_t length)
+{
+    static const char content_length[] = "content-length";
+    static const char transfer_encoding[] = "transfer-encoding";
+    if (length == sizeof(content_length) - 1u || length == sizeof(transfer_encoding) - 1u) {
+        const char *expected = length == sizeof(content_length) - 1u ? content_length : transfer_encoding;
+        for (size_t i = 0; i < length; ++i) {
+            char c = name[i];
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+            if (c != expected[i]) return false;
+        }
+        return true;
+    }
+    return false;
 }
 
 static void miniapp_http_error(miniapp_http_response_t *response, const char *code)
@@ -1119,6 +1189,13 @@ static void miniapp_http_error(miniapp_http_response_t *response, const char *co
     response->error = -1;
     snprintf(response->error_code, sizeof(response->error_code), "%s", code);
     snprintf(response->error_message, sizeof(response->error_message), "%s", code);
+}
+
+static void miniapp_http_set_complete(miniapp_http_request_t *request)
+{
+    xSemaphoreTake(s_http_lock, portMAX_DELAY);
+    request->complete = true;
+    xSemaphoreGive(s_http_lock);
 }
 
 static bool miniapp_http_header(HTTP_SESSION_HANDLE handle, char *name,
@@ -1145,6 +1222,21 @@ static UINT32 miniapp_http_timeout(miniapp_http_request_t *request, TickType_t s
     return elapsed < request->timeout_ms ? (request->timeout_ms - elapsed + 999u) / 1000u : 0;
 }
 
+static int miniapp_http_add_headers(HTTP_SESSION_HANDLE handle, char *headers)
+{
+    for (char *line = headers; *line;) {
+        char *colon = strchr(line, ':');
+        char *end = strstr(line, "\r\n");
+        if (!colon || !end || colon > end) return -1;
+        *colon = 0; *end = 0;
+        int rc = HTTPClientAddRequestHeaders(handle, line, colon + 2, FALSE);
+        *colon = ':'; *end = '\r';
+        if (rc != HTTP_CLIENT_SUCCESS) return rc;
+        line = end + 2;
+    }
+    return HTTP_CLIENT_SUCCESS;
+}
+
 static void miniapp_http_execute(miniapp_http_response_t *response)
 {
     miniapp_http_request_t *request = response->request;
@@ -1155,18 +1247,8 @@ static void miniapp_http_execute(miniapp_http_response_t *response)
     if (rc != HTTP_CLIENT_SUCCESS) goto done;
     /* Add headers individually: the SDK's extension callback uses '&' as
      * a delimiter, which would corrupt otherwise valid header values. */
-    for (char *line = request->headers; *line;) {
-        char *colon = strchr(line, ':');
-        char *end = strstr(line, "\r\n");
-        if (!colon || !end || colon > end) { miniapp_http_error(response, "invalid_argument"); goto done; }
-        *colon = 0;
-        *end = 0;
-        rc = HTTPClientAddRequestHeaders(handle, line, colon + 2, FALSE);
-        *colon = ':';
-        *end = '\r';
-        if (rc != HTTP_CLIENT_SUCCESS) goto done;
-        line = end + 2;
-    }
+    rc = miniapp_http_add_headers(handle, request->headers);
+    if (rc != HTTP_CLIENT_SUCCESS) { miniapp_http_error(response, "invalid_argument"); goto done; }
     rc = HTTPClientSendRequest(handle, request->url, request->body,
                               request->body_len, request->method == LISA_HTTP_POST,
                               miniapp_http_timeout(request, started), 0,
@@ -1216,15 +1298,125 @@ done:
     }
 }
 
+static void miniapp_http_stream_open(miniapp_http_request_t *request)
+{
+    if (request->stream_timeout_pending) {
+        miniapp_http_error(&request->response, "timeout");
+        if (request->stream_handle) HTTPClientCloseRequest(&request->stream_handle);
+        miniapp_http_set_complete(request);
+        return;
+    }
+    request->response.request = request;
+    request->stream_handle = HTTPClientOpenRequest(HTTP_CLIENT_FLAG_SEND_CHUNKED);
+    int rc = request->stream_handle ? HTTPClientSetVerb(request->stream_handle, VerbPost)
+                                    : HTTP_CLIENT_ERROR_INVALID_HANDLE;
+    if (rc == HTTP_CLIENT_SUCCESS) rc = miniapp_http_add_headers(request->stream_handle, request->headers);
+    if (rc == HTTP_CLIENT_SUCCESS) {
+        rc = HTTPClientSendRequest(request->stream_handle, request->url, NULL, 0, FALSE,
+                                   request->timeout_ms / 1000u + 1u, 0, NULL, NULL);
+    }
+    if (rc != HTTP_CLIENT_SUCCESS || miniapp_http_is_cancelled(request)) {
+        miniapp_http_error(&request->response, "network_error");
+        if (request->stream_handle) HTTPClientCloseRequest(&request->stream_handle);
+        miniapp_http_set_complete(request);
+        return;
+    }
+    request->stream_ready = true;
+    request->stream_ready_event = true;
+    request->stream_last_write = xTaskGetTickCount();
+}
+
+static void miniapp_http_stream_finish(miniapp_http_request_t *request)
+{
+    if (request->stream_timeout_pending) {
+        miniapp_http_error(&request->response, "timeout");
+        if (request->stream_handle) HTTPClientCloseRequest(&request->stream_handle);
+        miniapp_http_set_complete(request);
+        return;
+    }
+    request->response.request = request;
+    request->response.body = lisa_mem_calloc(1, request->max_response_bytes + 1u);
+    /* A zero-length chunk terminates the request body and makes the SDK read
+     * the response headers.  Calling RecvResponse directly would leave the
+     * server waiting for the terminating chunk and commonly yields 400. */
+    int rc = request->response.body ? HTTPClientWriteData(request->stream_handle, NULL, 0,
+                                                          request->timeout_ms / 1000u + 1u)
+                                    : (UINT32)-1;
+    HTTP_CLIENT info = {0};
+    if (rc == HTTP_CLIENT_SUCCESS) rc = HTTPClientGetInfo(request->stream_handle, &info);
+    if (rc == HTTP_CLIENT_SUCCESS) {
+        request->response.status = info.HTTPStatusCode;
+        miniapp_http_header(request->stream_handle, "Content-Type",
+                            request->response.content_type,
+                            sizeof(request->response.content_type));
+        while (request->response.body_len < request->max_response_bytes) {
+            UINT32 got = 0;
+            rc = HTTPClientReadData(request->stream_handle,
+                                    request->response.body + request->response.body_len,
+                                    (UINT32)(request->max_response_bytes - request->response.body_len),
+                                    request->timeout_ms / 1000u + 1u, &got);
+            request->response.body_len += got;
+            if (rc == HTTP_CLIENT_EOS || got == 0 || rc != HTTP_CLIENT_SUCCESS) break;
+        }
+    }
+    if (rc != HTTP_CLIENT_SUCCESS && rc != HTTP_CLIENT_EOS)
+        miniapp_http_error(&request->response, "network_error");
+    if (request->stream_handle) HTTPClientCloseRequest(&request->stream_handle);
+    miniapp_http_set_complete(request);
+}
+
 static void miniapp_http_task(void *argument)
 {
     (void)argument;
     for (;;) {
         miniapp_http_request_t *request = NULL;
         if (xQueueReceive(s_http_queue, &request, portMAX_DELAY) != pdTRUE || !request) continue;
+        xSemaphoreTake(s_http_lock, portMAX_DELAY);
+        request->queued = false;
+        request->worker_busy = true;
+        request->stream_worker_busy = request->stream_upload;
+        bool stream_timeout = request->stream_upload && request->stream_timeout_pending;
+        xSemaphoreGive(s_http_lock);
+        if (stream_timeout) {
+            miniapp_http_error(&request->response, "timeout");
+            request->response.request = request;
+            if (request->stream_handle) HTTPClientCloseRequest(&request->stream_handle);
+            xSemaphoreTake(s_http_lock, portMAX_DELAY);
+            request->complete = true;
+            request->worker_busy = false;
+            request->stream_worker_busy = false;
+            xSemaphoreGive(s_http_lock);
+            continue;
+        }
         if (miniapp_http_is_cancelled(request)) {
             miniapp_http_remove(request);
             miniapp_http_free(request, NULL);
+            continue;
+        }
+        if (request->stream_upload) {
+            if (request->stream_finish_requested) {
+                miniapp_http_stream_finish(request);
+                LISA_LOGI(TAG, "HTTP stream id=%u finished status=%u bytes=%u error=%s",
+                          (unsigned)request->id, request->response.status,
+                          (unsigned)request->response.body_len,
+                          request->response.error_code);
+            } else {
+                miniapp_http_stream_open(request);
+                LISA_LOGI(TAG, "HTTP stream id=%u ready=%u error=%s",
+                          (unsigned)request->id, (unsigned)request->stream_ready,
+                          request->response.error_code);
+            }
+            xSemaphoreTake(s_http_lock, portMAX_DELAY);
+            request->worker_busy = false;
+            request->stream_worker_busy = false;
+            if (request->stream_timeout_pending) {
+                miniapp_http_error(&request->response, "timeout");
+                request->response.request = request;
+                request->complete = true;
+                request->stream_ready = false;
+                request->stream_ready_event = false;
+            }
+            xSemaphoreGive(s_http_lock);
             continue;
         }
         /* The result record was allocated with the accepted request. Even
@@ -1239,6 +1431,7 @@ static void miniapp_http_task(void *argument)
                   (unsigned)response->body_len, response->error_code);
         xSemaphoreTake(s_http_lock, portMAX_DELAY);
         request->complete = true;
+        request->worker_busy = false;
         xSemaphoreGive(s_http_lock);
     }
 }
@@ -1250,7 +1443,8 @@ static miniapp_http_response_t *miniapp_http_take_result(miniapp_vm_t *vm, bool 
     xSemaphoreTake(s_http_lock, portMAX_DELAY);
     for (unsigned i = 0; i < MINIAPP_HTTP_MAX_REQUESTS; ++i) {
         miniapp_http_request_t *r = s_http_requests[i];
-        if (r && r->complete && (!frozen || r->cancelled || !vm ||
+        if (r && r->complete && !r->worker_busy &&
+            (!frozen || r->cancelled || !vm ||
                                 r->generation != vm->http_generation)) {
             s_http_requests[i] = NULL;
             result = &r->response;
@@ -1261,21 +1455,96 @@ static miniapp_http_response_t *miniapp_http_take_result(miniapp_vm_t *vm, bool 
     return result;
 }
 
+static void miniapp_http_stream_poll_timeouts(miniapp_vm_t *vm)
+{
+    TickType_t now = xTaskGetTickCount();
+    HTTP_SESSION_HANDLE close_handles[MINIAPP_HTTP_MAX_REQUESTS] = {0};
+    size_t close_count = 0;
+    xSemaphoreTake(s_http_lock, portMAX_DELAY);
+    for (size_t i = 0; i < MINIAPP_HTTP_MAX_REQUESTS; ++i) {
+        miniapp_http_request_t *r = s_http_requests[i];
+        if (!r || !r->stream_upload || r->complete || r->cancelled ||
+            r->generation != vm->http_generation || !r->stream_started) continue;
+        uint32_t total_ms = (uint32_t)((now - r->stream_started) * portTICK_PERIOD_MS);
+        uint32_t idle_ms = r->stream_ready && !r->stream_finished
+            ? (uint32_t)((now - r->stream_last_write) * portTICK_PERIOD_MS) : 0;
+        if (total_ms >= r->timeout_ms || idle_ms >= MINIAPP_HTTP_UPLOAD_IDLE_TIMEOUT_MS) {
+            r->stream_timeout_pending = true;
+            r->stream_ready_event = false;
+            r->stream_writable_event = false;
+            if (!r->worker_busy && !r->queued) {
+                r->response.request = r;
+                miniapp_http_error(&r->response, "timeout");
+                r->complete = true;
+                r->stream_ready = false;
+                if (r->stream_handle && close_count < MINIAPP_HTTP_MAX_REQUESTS)
+                    close_handles[close_count++] = r->stream_handle;
+                r->stream_handle = NULL;
+            }
+        }
+    }
+    xSemaphoreGive(s_http_lock);
+    for (size_t i = 0; i < close_count; ++i) HTTPClientCloseRequest(&close_handles[i]);
+}
+
+static miniapp_http_request_t *miniapp_http_take_stream_ready(miniapp_vm_t *vm)
+{
+    miniapp_http_request_t *result = NULL;
+    xSemaphoreTake(s_http_lock, portMAX_DELAY);
+    for (unsigned i = 0; i < MINIAPP_HTTP_MAX_REQUESTS; ++i) {
+        miniapp_http_request_t *r = s_http_requests[i];
+        if (r && r->stream_upload && (r->stream_ready_event || r->stream_writable_event) &&
+            r->generation == vm->http_generation && !r->cancelled) {
+            r->stream_event_writable = !r->stream_ready_event;
+            r->stream_ready_event = false;
+            if (r->stream_event_writable) r->stream_writable_event = false;
+            result = r;
+            break;
+        }
+    }
+    xSemaphoreGive(s_http_lock);
+    return result;
+}
+
+static int miniapp_call_http_upload_event(lua_State *L, miniapp_http_request_t *request)
+{
+    lua_getglobal(L, "on_http_upload_event");
+    if (!lua_isfunction(L, -1)) { lua_pop(L, 1); return 0; }
+    lua_pushinteger(L, request->id);
+    lua_newtable(L);
+    lua_pushstring(L, request->stream_event_writable ? "writable" : "ready");
+    lua_setfield(L, -2, "state");
+    request->stream_event_writable = false;
+    return lua_pcall(L, 2, 0, 0) == LUA_OK ? 0 : -1;
+}
+
 /* Candidate startup may create requests but cannot send them before commit.
  * Retiring one VM only cancels requests owned by that instance. */
 static void miniapp_http_discard(miniapp_vm_t *vm)
 {
+    miniapp_http_request_t *discard[MINIAPP_HTTP_MAX_REQUESTS] = {0};
+    HTTP_SESSION_HANDLE close_handles[MINIAPP_HTTP_MAX_REQUESTS] = {0};
+    size_t discard_count = 0;
+    size_t close_count = 0;
     xSemaphoreTake(s_http_lock, portMAX_DELAY);
     for (size_t i = 0; i < MINIAPP_HTTP_MAX_REQUESTS; ++i) {
         miniapp_http_request_t *r = s_http_requests[i];
         if (!r || r->generation != vm->http_generation) continue;
         r->cancelled = true;
-        if (!r->queued || r->complete) {
+        if ((!r->queued && !r->worker_busy) || (r->complete && !r->worker_busy)) {
             s_http_requests[i] = NULL;
-            miniapp_http_free(r, &r->response);
+            if (r->stream_handle && !r->worker_busy && close_count < MINIAPP_HTTP_MAX_REQUESTS) {
+                close_handles[close_count++] = r->stream_handle;
+                r->stream_handle = NULL;
+            }
+            if (discard_count < MINIAPP_HTTP_MAX_REQUESTS) discard[discard_count++] = r;
         }
     }
     xSemaphoreGive(s_http_lock);
+    for (size_t i = 0; i < close_count; ++i)
+        HTTPClientCloseRequest(&close_handles[i]);
+    for (size_t i = 0; i < discard_count; ++i)
+        miniapp_http_free(discard[i], &discard[i]->response);
 }
 
 static void miniapp_http_activate(miniapp_vm_t *vm)
@@ -1329,12 +1598,30 @@ static int miniapp_http_options(lua_State *L, int index, const char *url,
         lua_pop(L, 1);
         lua_getfield(L, index, "body");
         if (!lua_isnil(L, -1)) {
+            request->body_supplied = true;
             size_t len = 0;
             const char *body = luaL_checklstring(L, -1, &len);
             if (request->method != LISA_HTTP_POST || len > MINIAPP_HTTP_MAX_BODY_BYTES) { lua_pop(L, 1); return luaL_error(L, "body is only valid for POST and must be <= 8192 bytes"); }
             request->body = lisa_mem_alloc(len + 1u);
             if (!request->body) { lua_pop(L, 1); return luaL_error(L, "no memory"); }
             memcpy(request->body, body, len); request->body[len] = '\0'; request->body_len = len;
+        }
+        lua_pop(L, 1);
+        lua_getfield(L, index, "body_ref");
+        if (!lua_isnil(L, -1)) {
+            request->body_supplied = true;
+            if (request->body || request->method != LISA_HTTP_POST || !lua_isinteger(L, -1)) {
+                lua_pop(L, 1); return luaL_error(L, "body_ref is only valid for POST and cannot be combined with body");
+            }
+            uint32_t blob_size = 0;
+            uint32_t blob_id = (uint32_t)lua_tointeger(L, -1);
+            const uint8_t *blob_data = miniapp_ai_blob_data(blob_id, &blob_size);
+            if (!blob_data || blob_size > MINIAPP_HTTP_MAX_BODY_BYTES) { lua_pop(L, 1); return luaL_error(L, "invalid or oversized body_ref"); }
+            if (!miniapp_ai_blob_consumer_acquire(blob_id)) { lua_pop(L, 1); return luaL_error(L, "body_ref is busy"); }
+            request->body = lisa_mem_alloc(blob_size + 1u);
+            if (!request->body) { miniapp_ai_blob_consumer_release(blob_id); lua_pop(L, 1); return luaL_error(L, "no memory"); }
+            memcpy(request->body, blob_data, blob_size); request->body[blob_size] = '\0'; request->body_len = blob_size;
+            request->body_blob_id = blob_id;
         }
         lua_pop(L, 1);
         lua_getfield(L, index, "headers");
@@ -1348,7 +1635,8 @@ static int miniapp_http_options(lua_State *L, int index, const char *url,
                 const char *key = luaL_checklstring(L, -2, &key_len);
                 const char *value = luaL_checklstring(L, -1, &value_len);
                 if (memchr(key, 0, key_len) || strpbrk(key, "\r\n:") ||
-                    memchr(value, 0, value_len) || strpbrk(value, "\r\n"))
+                    memchr(value, 0, value_len) || strpbrk(value, "\r\n") ||
+                    miniapp_http_forbidden_header(key, key_len))
                     return luaL_error(L, "invalid header characters");
                 size_t add = key_len + value_len + 4u;
                 if (++count > MINIAPP_HTTP_MAX_HEADERS || !key_len || used + add > MINIAPP_HTTP_MAX_HEADER_BYTES) {
@@ -1359,9 +1647,6 @@ static int miniapp_http_options(lua_State *L, int index, const char *url,
             }
         }
         lua_pop(L, 1);
-    }
-    if (request->method == LISA_HTTP_POST && !request->body) {
-        request->body = lisa_mem_calloc(1, 1);
     }
     return 0;
 }
@@ -1400,15 +1685,17 @@ static int miniapp_lua_http_request_common(lua_State *L, int url_index, int opti
     if (!request->id) request->id = s_http_next_id++;
     request->generation = vm->http_generation;
     s_http_requests[slot] = request;
-    xSemaphoreGive(s_http_lock);
     uint32_t id = request->id;
     if (!vm->validating) {
         request->queued = true;
         if (xQueueSend(s_http_queue, &request, 0) != pdTRUE) {
-            miniapp_http_remove(request); miniapp_http_free(request, NULL);
-            return luaL_error(L, "http queue is busy");
+            request->queued = false;
+            miniapp_http_error(&request->response, "busy");
+            request->response.request = request;
+            request->complete = true;
         }
     }
+    xSemaphoreGive(s_http_lock);
     lua_pushinteger(L, id);
     return 1;
 }
@@ -1427,21 +1714,138 @@ static int miniapp_lua_http_get(lua_State *L)
     return miniapp_lua_http_request_common(L, 1, lua_isnoneornil(L, 2) ? 0 : 2);
 }
 
+/* API 6 streaming upload. The HTTPClient session is owned by the Lua task;
+ * write/finish therefore provide bounded synchronous back-pressure while the
+ * final response is delivered through the normal HTTP result queue. */
+static miniapp_http_request_t *miniapp_http_find(lua_State *L, uint32_t id)
+{
+    miniapp_vm_t *vm = miniapp_vm_get(L);
+    for (size_t i = 0; i < MINIAPP_HTTP_MAX_REQUESTS; ++i) {
+        miniapp_http_request_t *r = s_http_requests[i];
+        if (r && r->id == id && r->generation == vm->http_generation && r->stream_upload) return r;
+    }
+    return NULL;
+}
+
+static int miniapp_lua_http_open(lua_State *L)
+{
+    miniapp_vm_t *vm = miniapp_vm_get(L);
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_getfield(L, 1, "url");
+    size_t url_len = 0; const char *url = luaL_checklstring(L, -1, &url_len);
+    if (memchr(url, 0, url_len) || strpbrk(url, "\r\n")) return luaL_error(L, "invalid http URL");
+    lua_getfield(L, 1, "method");
+    bool method_omitted = lua_isnil(L, -1);
+    lua_pop(L, 1);
+    miniapp_http_request_t *r = lisa_mem_calloc(1, sizeof(*r));
+    if (!r) return luaL_error(L, "no memory");
+    lua_pushcfunction(L, miniapp_http_options_protected);
+    lua_pushlightuserdata(L, r); lua_pushvalue(L, 1); lua_pushvalue(L, -4);
+    if (lua_pcall(L, 3, 0, 0) != LUA_OK) { miniapp_http_free(r, NULL); return lua_error(L); }
+    lua_pop(L, 1);
+    if (method_omitted) r->method = LISA_HTTP_POST;
+    if (r->body_supplied) { miniapp_http_free(r, NULL); return luaL_error(L, "body is invalid for http.open"); }
+    if (r->method != LISA_HTTP_POST) { miniapp_http_free(r, NULL); return luaL_error(L, "http.open requires POST"); }
+    lua_getglobal(L, "on_http_upload_event");
+    bool have_upload_event = lua_isfunction(L, -1); lua_pop(L, 1);
+    lua_getglobal(L, "on_http_response");
+    bool have_response = lua_isfunction(L, -1); lua_pop(L, 1);
+    r->stream_upload = true; r->generation = vm->http_generation; r->stream_started = xTaskGetTickCount(); r->id = s_http_next_id++;
+    if (!r->id) r->id = s_http_next_id++;
+    xSemaphoreTake(s_http_lock, portMAX_DELAY);
+    size_t slot = MINIAPP_HTTP_MAX_REQUESTS;
+    for (size_t i = 0; i < MINIAPP_HTTP_MAX_REQUESTS; ++i) if (!s_http_requests[i]) { slot = i; break; }
+    if (slot == MINIAPP_HTTP_MAX_REQUESTS) { xSemaphoreGive(s_http_lock); miniapp_http_free(r, NULL); return luaL_error(L, "too many http requests"); }
+    s_http_requests[slot] = r;
+    uint32_t stream_id = r->id;
+    if (!have_upload_event || !have_response) {
+        if (have_response) {
+            miniapp_http_error(&r->response, "invalid_argument");
+            r->response.request = r;
+            r->complete = true;
+        }
+        xSemaphoreGive(s_http_lock);
+        if (!have_response) {
+            miniapp_http_remove(r);
+            miniapp_http_free(r, NULL);
+        }
+        lua_pushinteger(L, stream_id);
+        return 1;
+    }
+    bool queued = true;
+    if (!vm->validating) {
+        r->queued = true;
+        queued = xQueueSend(s_http_queue, &r, 0) == pdTRUE;
+    }
+    if (!queued) {
+        r->queued = false;
+        miniapp_http_error(&r->response, "busy");
+        r->response.request = r;
+        r->complete = true;
+    }
+    xSemaphoreGive(s_http_lock);
+    lua_pushinteger(L, r->id); return 1;
+}
+
+static int miniapp_lua_http_write(lua_State *L)
+{
+    miniapp_http_request_t *r = miniapp_http_find(L, (uint32_t)luaL_checkinteger(L, 1));
+    size_t len = 0; const char *data = luaL_checklstring(L, 2, &len);
+    if (!r) { lua_pushboolean(L, false); lua_newtable(L); lua_pushliteral(L, "invalid_handle"); lua_setfield(L, -2, "code"); return 2; }
+    if (r->complete || r->stream_finished || r->stream_timeout_pending || !r->stream_handle) { lua_pushboolean(L, false); lua_newtable(L); lua_pushliteral(L, "invalid_state"); lua_setfield(L, -2, "code"); return 2; }
+    if (!r->stream_ready) { lua_pushboolean(L, false); lua_newtable(L); lua_pushliteral(L, "not_ready"); lua_setfield(L, -2, "code"); return 2; }
+    if (!len) { lua_pushboolean(L, false); lua_newtable(L); lua_pushliteral(L, "invalid_argument"); lua_setfield(L, -2, "code"); return 2; }
+    if (len > MINIAPP_HTTP_MAX_CHUNK_BYTES || r->stream_bytes + len > MINIAPP_HTTP_MAX_STREAM_BYTES) { lua_pushboolean(L, false); lua_newtable(L); lua_pushliteral(L, "too_large"); lua_setfield(L, -2, "code"); return 2; }
+    int rc = HTTPClientWriteData(r->stream_handle, (void *)data, (UINT32)len, r->timeout_ms / 1000u + 1u);
+    if (rc != HTTP_CLIENT_SUCCESS) {
+        r->stream_writable_event = true;
+        lua_pushboolean(L, false); lua_newtable(L); lua_pushliteral(L, "would_block"); lua_setfield(L, -2, "code"); return 2;
+    }
+    r->stream_bytes += len; r->stream_last_write = xTaskGetTickCount(); lua_pushboolean(L, true); return 1;
+}
+
+static int miniapp_lua_http_finish(lua_State *L)
+{
+    miniapp_http_request_t *r = miniapp_http_find(L, (uint32_t)luaL_checkinteger(L, 1));
+    if (!r) { lua_pushboolean(L, false); lua_newtable(L); lua_pushliteral(L, "invalid_handle"); lua_setfield(L, -2, "code"); return 2; }
+    if (r->complete || r->stream_finished || !r->stream_handle) { lua_pushboolean(L, false); lua_newtable(L); lua_pushliteral(L, "invalid_state"); lua_setfield(L, -2, "code"); return 2; }
+    if (!r->stream_ready) { lua_pushboolean(L, false); lua_newtable(L); lua_pushliteral(L, "not_ready"); lua_setfield(L, -2, "code"); return 2; }
+    r->stream_finished = true;
+    r->stream_finish_requested = true;
+    r->queued = true;
+    if (xQueueSend(s_http_queue, &r, 0) != pdTRUE) {
+        r->stream_finish_requested = false;
+        lua_pushboolean(L, false); lua_newtable(L); lua_pushliteral(L, "would_block"); lua_setfield(L, -2, "code"); return 2;
+    }
+    lua_pushboolean(L, true); return 1;
+}
+
 static int miniapp_lua_http_cancel(lua_State *L)
 {
     uint32_t id = (uint32_t)luaL_checkinteger(L, 1);
     bool cancelled = false;
+    HTTP_SESSION_HANDLE close_handle = NULL;
+    miniapp_http_request_t *free_request = NULL;
     xSemaphoreTake(s_http_lock, portMAX_DELAY);
     for (size_t i = 0; i < MINIAPP_HTTP_MAX_REQUESTS; ++i) {
         miniapp_http_request_t *r = s_http_requests[i];
         if (r && r->id == id && r->generation == miniapp_vm_get(L)->http_generation && !r->cancelled) {
             r->cancelled = true;
+            if (r->stream_upload && r->stream_handle && !r->worker_busy) {
+                close_handle = r->stream_handle;
+                r->stream_handle = NULL;
+            }
             cancelled = true;
-            if (!r->queued) { s_http_requests[i] = NULL; miniapp_http_free(r, NULL); }
+            if (!r->queued && !r->worker_busy) {
+                s_http_requests[i] = NULL;
+                free_request = r;
+            }
             break;
         }
     }
     xSemaphoreGive(s_http_lock);
+    if (close_handle) HTTPClientCloseRequest(&close_handle);
+    if (free_request) miniapp_http_free(free_request, NULL);
     lua_pushboolean(L, cancelled);
     return 1;
 }
@@ -1664,7 +2068,7 @@ static void miniapp_lua_http_response(lua_State *L, miniapp_http_response_t *res
     }
 }
 
-static void miniapp_register_function(lua_State *L, const char *table,
+void miniapp_register_function(lua_State *L, const char *table,
                                       const char *name, lua_CFunction function)
 {
     lua_getglobal(L, table);
@@ -1673,11 +2077,76 @@ static void miniapp_register_function(lua_State *L, const char *table,
     lua_pop(L, 1);
 }
 
+const char *miniapp_vm_id(lua_State *L)
+{
+    miniapp_vm_t *vm = miniapp_vm_get(L);
+    return vm ? vm->id : NULL;
+}
+
+bool miniapp_vm_validating(lua_State *L)
+{
+    miniapp_vm_t *vm = miniapp_vm_get(L);
+    return vm ? vm->validating : false;
+}
+
+bool miniapp_vm_io_allowed(lua_State *L)
+{
+    miniapp_vm_t *vm = miniapp_vm_get(L);
+    return vm && !vm->faulted && !vm->retiring && !vm->exiting;
+}
+
+void miniapp_runtime_callback_budget(lua_State *L)
+{
+    miniapp_vm_t *vm = miniapp_vm_get(L);
+    vm->instruction_left = MINIAPP_CALLBACK_INSTRUCTION_LIMIT;
+    miniapp_set_deadline(vm, MINIAPP_CALLBACK_DEADLINE_MS);
+}
+
+bool miniapp_runtime_image_in_use(lua_State *L, uint32_t image_id)
+{
+    miniapp_vm_t *vm = miniapp_vm_get(L);
+    if (!vm) return false;
+    const miniapp_scene_t *scenes[] = {&vm->scene, &vm->presented_scene};
+    for (unsigned n = 0; n < 2; ++n)
+        for (unsigned i = 0; i < scenes[n]->image_count; ++i)
+            if (scenes[n]->images[i].image_id == image_id) return true;
+    return !vm->validating && miniapp_ui_image_in_use(image_id);
+}
+
+static bool miniapp_audio_storage_path(lua_State *L, const char *url, size_t url_len,
+                                       char *path, size_t path_capacity)
+{
+    const char *relative = url + 10; /* storage:// */
+    size_t relative_len = url_len - 10;
+    const char *id = miniapp_vm_id(L);
+    char app[MINIAPP_APP_DIR_MAX];
+    if (!relative_len || !miniapp_app_dir_name(id, app, sizeof(app)) || relative[0] == '/' || relative[relative_len - 1] == '/' ||
+        relative_len >= 256 || strchr(relative, '\\') || strchr(relative, ':') || memchr(relative, 0, relative_len)) {
+        return false;
+    }
+    for (const char *part = relative, *end = relative + relative_len; part < end;) {
+        const char *slash = memchr(part, '/', (size_t)(end - part));
+        const char *part_end = slash ? slash : end;
+        size_t part_len = (size_t)(part_end - part);
+        if (!part_len || (part_len == 1 && part[0] == '.') ||
+            (part_len == 2 && part[0] == '.' && part[1] == '.')) {
+            return false;
+        }
+        part = slash ? slash + 1 : end;
+    }
+    int written = snprintf(path, path_capacity, "/SD:/miniapp/%s/%.*s", app,
+                           (int)relative_len, relative);
+    return written > 0 && (size_t)written < path_capacity;
+}
+
 static int miniapp_lua_audio_play(lua_State *L)
 {
     miniapp_vm_t *vm = miniapp_vm_get(L);
     size_t size;
     const char *url = luaL_checklstring(L, 1, &size);
+    char local_path[MINIAPP_AUDIO_MAX_URL_BYTES + 1];
+    const char *play_url = url;
+    bool storage_url = strncmp(url, "storage://", 10) == 0;
     const char *host = NULL;
     if (strncmp(url, "http://", 7) == 0) {
         host = url + 7;
@@ -1685,9 +2154,14 @@ static int miniapp_lua_audio_play(lua_State *L)
     if (strncmp(url, "https://", 8) == 0) {
         host = url + 8;
     }
-    if (!host || !*host || *host == '/' || *host == '?' || *host == '#' || size > MINIAPP_AUDIO_MAX_URL_BYTES ||
-        strlen(url) != size) {
-        return luaL_error(L, "audio.play requires a bounded HTTP(S) URL");
+    if (storage_url) {
+        if (!miniapp_audio_storage_path(L, url, size, local_path, sizeof(local_path))) {
+            return luaL_error(L, "audio.play requires a sandbox-relative storage path");
+        }
+        play_url = local_path;
+    } else if (!host || !*host || *host == '/' || *host == '?' || *host == '#' ||
+               size > MINIAPP_AUDIO_MAX_URL_BYTES || strlen(url) != size) {
+        return luaL_error(L, "audio.play requires HTTP(S) or storage:// URL");
     }
     for (size_t i = 0; i < size; ++i) {
         if ((unsigned char)url[i] <= 32 || (unsigned char)url[i] == 127) {
@@ -1698,12 +2172,16 @@ static int miniapp_lua_audio_play(lua_State *L)
         lua_pushboolean(L, false);
         return 1;
     }
+    size_t play_size = strlen(play_url);
+    if (play_size > MINIAPP_AUDIO_MAX_URL_BYTES) {
+        return luaL_error(L, "audio URL is too long");
+    }
     bool accepted = true;
     if (vm->validating) {
-        memcpy(vm->audio_url, url, size + 1);
+        memcpy(vm->audio_url, play_url, play_size + 1);
         vm->audio_paused = false;
     } else {
-        accepted = miniapp_audio_play(url);
+        accepted = miniapp_audio_play(play_url);
     }
     lua_pushboolean(L, accepted);
     return 1;
@@ -1797,6 +2275,7 @@ static void miniapp_open_safe_libraries(lua_State *L)
     lua_setglobal(L, "screen");
     miniapp_lua_screen_register(L, &miniapp_vm_get(L)->scene);
     miniapp_register_function(L, "screen", "present", miniapp_lua_screen_present);
+    miniapp_register_function(L, "screen", "hide_status_bar", miniapp_lua_screen_hide_status_bar);
 #endif
 
 #if MINIAPP_HAS_LEDS
@@ -1827,11 +2306,16 @@ static void miniapp_open_safe_libraries(lua_State *L)
     miniapp_register_function(L, "storage", "load", miniapp_lua_storage_load);
     miniapp_register_function(L, "storage", "save", miniapp_lua_storage_save);
     miniapp_register_function(L, "storage", "clear", miniapp_lua_storage_clear);
+    miniapp_vm_t *vm = miniapp_vm_get(L);
+    if (vm->api_version >= 6) miniapp_fs_register(L);
 
     lua_newtable(L);
     lua_setglobal(L, "http");
     miniapp_register_function(L, "http", "request", miniapp_lua_http_request);
     miniapp_register_function(L, "http", "get", miniapp_lua_http_get);
+    miniapp_register_function(L, "http", "open", miniapp_lua_http_open);
+    miniapp_register_function(L, "http", "write", miniapp_lua_http_write);
+    miniapp_register_function(L, "http", "finish", miniapp_lua_http_finish);
     miniapp_register_function(L, "http", "cancel", miniapp_lua_http_cancel);
 
     miniapp_json_open(L);
@@ -1849,15 +2333,46 @@ static void miniapp_open_safe_libraries(lua_State *L)
     miniapp_register_function(L, "audio", "stop", miniapp_lua_audio_stop);
     miniapp_register_function(L, "audio", "get_state", miniapp_lua_audio_get_state);
 
+    if (vm->api_version >= 6) miniapp_ai_register(L);
+
     lua_newtable(L);
 #if MINIAPP_HAS_SCREEN
+    /* 契约：app.api_version 是运行器最大版本，app.target_api_version 是源码声明版本；
+     * app.width/height 等于当前画布（window），app.screen 是物理屏幕，全屏时
+     * app.status_bar.height 为 0。旧字段保留兼容。 */
+    int status_bar_height = (vm->api_version >= 6 && !vm->scene.fullscreen &&
+                             miniapp_ui_status_bar_enabled()) ? MINIAPP_STATUS_BAR_HEIGHT : 0;
+    lua_pushinteger(L, MINIAPP_SCREEN_WIDTH);
+    lua_setfield(L, -2, "width");
+    lua_pushinteger(L, MINIAPP_SCREEN_HEIGHT - status_bar_height);
+    lua_setfield(L, -2, "height");
+    lua_newtable(L);
     lua_pushinteger(L, MINIAPP_SCREEN_WIDTH);
     lua_setfield(L, -2, "width");
     lua_pushinteger(L, MINIAPP_SCREEN_HEIGHT);
     lua_setfield(L, -2, "height");
+    lua_setfield(L, -2, "screen");
+    lua_newtable(L);
+    lua_pushinteger(L, MINIAPP_SCREEN_WIDTH);
+    lua_setfield(L, -2, "width");
+    lua_pushinteger(L, MINIAPP_SCREEN_HEIGHT - status_bar_height);
+    lua_setfield(L, -2, "height");
+    lua_setfield(L, -2, "window");
+    lua_newtable(L);
+    lua_pushinteger(L, status_bar_height);
+    lua_setfield(L, -2, "height");
+    lua_setfield(L, -2, "status_bar");
+    lua_pushinteger(L, status_bar_height);
+    lua_setfield(L, -2, "status_bar_height");
+    lua_pushinteger(L, MINIAPP_SCREEN_WIDTH);
+    lua_setfield(L, -2, "window_width");
+    lua_pushinteger(L, MINIAPP_SCREEN_HEIGHT - status_bar_height);
+    lua_setfield(L, -2, "window_height");
 #endif
     lua_pushinteger(L, MINIAPP_API_VERSION);
     lua_setfield(L, -2, "api_version");
+    lua_pushinteger(L, miniapp_vm_get(L)->api_version);
+    lua_setfield(L, -2, "target_api_version");
     lua_setglobal(L, "app");
 }
 
@@ -1904,9 +2419,10 @@ static int miniapp_open_libraries_protected(lua_State *L)
     return 0;
 }
 
-static lua_State *miniapp_vm_create(miniapp_vm_t *vm, bool validating)
+static lua_State *miniapp_vm_create(miniapp_vm_t *vm, bool validating, uint8_t api_version)
 {
     memset(vm, 0, sizeof(*vm));
+    vm->api_version = api_version ? api_version : MINIAPP_LEGACY_API_VERSION;
     vm->limit = MINIAPP_LUA_HEAP_LIMIT;
     vm->http_generation = ++s_http_generation;
     vm->validating = validating;
@@ -2093,6 +2609,24 @@ static int miniapp_call_button(lua_State *L, miniapp_vm_t *vm, const char *butto
     return miniapp_invoke(L, vm, &call);
 }
 
+static int miniapp_poll_ai_protected(lua_State *L)
+{
+    miniapp_ai_poll(L, alarm_ring_is_active());
+    return 0;
+}
+
+static int miniapp_poll_ai(lua_State *L, miniapp_vm_t *vm)
+{
+    vm->instruction_left = MINIAPP_CALLBACK_INSTRUCTION_LIMIT;
+    miniapp_set_deadline(vm, MINIAPP_CALLBACK_DEADLINE_MS);
+    lua_pushcfunction(L, miniapp_poll_ai_protected);
+    if (lua_pcall(L, 0, 0, 0) == LUA_OK) return 0;
+    miniapp_storage_fault(vm);
+    miniapp_set_error(lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : "AI callback failed");
+    lua_pop(L, 1);
+    return -1;
+}
+
 static int miniapp_call_http_response(lua_State *L, miniapp_vm_t *vm,
                                       miniapp_http_response_t *response)
 {
@@ -2267,9 +2801,6 @@ static void miniapp_runtime_stop(lua_State **state, miniapp_vm_t *vm, bool navig
     s_synth_paused = false;
     service_led_off();
     miniapp_set_active(false);
-#ifdef CONFIG_MINIAPP_ADB_DEBUG
-    miniapp_source_replace(NULL);
-#endif
     taskENTER_CRITICAL();
     memset(&s_current, 0, sizeof(s_current));
     taskEXIT_CRITICAL();
@@ -2288,8 +2819,16 @@ static void miniapp_runtime_stop(lua_State **state, miniapp_vm_t *vm, bool navig
 static int miniapp_replace(lua_State **current, miniapp_vm_t **current_vm,
                            miniapp_request_t *request)
 {
+    if (!miniapp_app_id_valid(request->package->id)) {
+        snprintf(request->error, sizeof(request->error), "invalid application id");
+        return -1;
+    }
     miniapp_vm_t *candidate = lisa_mem_calloc(1, sizeof(*candidate));
-    lua_State *next = candidate ? miniapp_vm_create(candidate, true) : NULL;
+    if (candidate) {
+        miniapp_ui_set_status_bar_enabled(request->package->api_version >= 6);
+    }
+    lua_State *next = candidate ? miniapp_vm_create(candidate, true,
+                                                    request->package->api_version) : NULL;
 #if MINIAPP_HAS_SCREEN
     bool had_current = *current != NULL;
 #endif
@@ -2298,17 +2837,11 @@ static int miniapp_replace(lua_State **current, miniapp_vm_t **current_vm,
         lisa_mem_free(candidate);
         return -1;
     }
-#ifdef CONFIG_MINIAPP_ADB_DEBUG
-    miniapp_source_t *source = lisa_mem_alloc(sizeof(*source) + request->package->size);
-    if (!source) {
-        snprintf(request->error, sizeof(request->error), "not enough memory for source snapshot");
-        goto failed;
-    }
-    source->refs = 1;
-    source->size = request->package->size;
-    memcpy(source->data, request->source, source->size);
-#endif
     snprintf(candidate->id, sizeof(candidate->id), "%s", request->package->id);
+    /* The VM is created before its package identity is assigned. Keep the
+     * image provider's storage:// sandbox aligned with the candidate ID
+     * before executing any Lua startup code. */
+    miniapp_ai_set_app_id(candidate->id);
     if (miniapp_run_chunk(next, candidate, request->source, request->package->size,
                          request->error, sizeof(request->error)) != 0) {
         goto failed;
@@ -2328,13 +2861,25 @@ static int miniapp_replace(lua_State **current, miniapp_vm_t **current_vm,
         miniapp_ui_wait_frame(2000) != 0) {
         snprintf(request->error, sizeof(request->error), "failed to show miniapp frame");
         if (had_current) {
+            miniapp_ui_set_status_bar_enabled((*current_vm)->api_version >= 6);
+            miniapp_ui_set_status_bar_visible(!(*current_vm)->scene.fullscreen);
             (void)miniapp_ui_present(&(*current_vm)->presented_scene);
         } else {
+            miniapp_ui_set_status_bar_enabled(false);
             (void)miniapp_ui_close();
         }
         goto failed;
     }
 #endif
+    /* Persist before publishing the candidate as the installed application. */
+    if (request->persist && miniapp_store_save(request->package, request->source) != 0) {
+        snprintf(request->error, sizeof(request->error), "failed to store miniapp source");
+#if MINIAPP_HAS_SCREEN
+        if (had_current) (void)miniapp_ui_present(&(*current_vm)->presented_scene);
+        else (void)miniapp_ui_close();
+#endif
+        goto failed;
+    }
     /* The candidate is now usable. Do not run old callbacks with device side
      * effects: they must not clear the new scene or enqueue old sounds. */
     miniapp_audio_release();
@@ -2342,8 +2887,10 @@ static int miniapp_replace(lua_State **current, miniapp_vm_t **current_vm,
         miniapp_tts_stop();
         (*current_vm)->validating = true;
         (*current_vm)->retiring = true;
+        miniapp_ai_set_app_id((*current_vm)->id);
         (void)miniapp_call(*current, *current_vm, "on_exit", 0, 0);
         miniapp_http_discard(*current_vm);
+        miniapp_ai_cancel_all(*current);
         miniapp_audio_clear_pending(*current_vm);
         lua_close(*current);
         cJSON_Delete((*current_vm)->actions);
@@ -2352,6 +2899,9 @@ static int miniapp_replace(lua_State **current, miniapp_vm_t **current_vm,
     *current = next;
     *current_vm = candidate;
     candidate->validating = false;
+    miniapp_ai_set_app_id(candidate->id);
+    miniapp_fs_activate(next);
+    miniapp_ui_set_status_bar_visible(!candidate->scene.fullscreen);
     miniapp_http_activate(candidate);
     if (candidate->storage_pending) {
         const char *error = candidate->storage_pending == 2 ? miniapp_storage_clear(candidate->id) :
@@ -2371,9 +2921,6 @@ static int miniapp_replace(lua_State **current, miniapp_vm_t **current_vm,
     memset(&s_status, 0, sizeof(s_status));
     s_status.installed = true;
     s_status.source_size = request->package->size;
-#ifdef CONFIG_MINIAPP_ADB_DEBUG
-    miniapp_source_replace(source);
-#endif
     miniapp_set_active(true);
     if (candidate->pending_led == 1) service_led_on();
     if (candidate->pending_led == 2) service_led_blink(candidate->led_on_ms, candidate->led_off_ms);
@@ -2385,8 +2932,6 @@ static int miniapp_replace(lua_State **current, miniapp_vm_t **current_vm,
     if (voice_intent_contains(INTENT_MUSIC)) {
         voice_player_music_publish_info(NULL, NULL);
         (void)voice_intent_pop(INTENT_MUSIC);
-    } else if (music_player && app_player_get_state(music_player) != APP_PLAYER_STATE_IDLE) {
-        (void)app_player_stop(music_player);
     }
     if (candidate->audio_url[0]) {
         if (!miniapp_audio_play(candidate->audio_url)) {
@@ -2396,9 +2941,12 @@ static int miniapp_replace(lua_State **current, miniapp_vm_t **current_vm,
     }
     return 0;
 failed:
-#ifdef CONFIG_MINIAPP_ADB_DEBUG
-    miniapp_source_release(source);
-#endif
+    miniapp_fs_cancel_all(next);
+    miniapp_ai_cancel_all(next);
+    /* Candidate validation may have changed the global AI sandbox identity;
+     * restore the still-running application's identity on rollback. */
+    if (*current_vm) miniapp_ai_set_app_id((*current_vm)->id);
+    else miniapp_ai_set_app_id(NULL);
     miniapp_http_discard(candidate);
     miniapp_audio_clear_pending(candidate);
     cJSON_Delete(candidate->actions);
@@ -2409,6 +2957,8 @@ failed:
 
 static void miniapp_stop_current(lua_State **state, miniapp_vm_t **vm)
 {
+    miniapp_fs_cancel_all(*state);
+    miniapp_ai_cancel_all(*state);
     miniapp_runtime_stop(state, *vm, true);
     lisa_mem_free(*vm);
     *vm = NULL;
@@ -2428,7 +2978,12 @@ static void miniapp_task(void *argument)
         if (xQueueReceive(s_event_queue, &event, wait) == pdTRUE) {
             if (event.type == MINIAPP_EVENT_INSTALL) {
                 miniapp_request_t *request = event.request;
-                if (event.generation != s_buzzer_generation || alarm_ring_is_active()) {
+                bool restore_blocked = false;
+#if MINIAPP_HAS_SCREEN
+                restore_blocked = request->require_desktop &&
+                    lisa_ui_nav_scr_get_top_id() != LISA_UI_NAV_SCR_ID_HOME;
+#endif
+                if (event.generation != s_buzzer_generation || alarm_ring_is_active() || restore_blocked) {
                     snprintf(request->error, sizeof(request->error), "application changed or alarm is ringing");
                     request->result = -1;
                 } else {
@@ -2455,9 +3010,13 @@ static void miniapp_task(void *argument)
                 /* Input queued for a previous instance cannot affect its replacement. */
                 continue;
             } else if (event.type == MINIAPP_EVENT_CLICK && L && !alarm_ring_is_active()) {
-                if (miniapp_call_button(L, vm, event.button_id) != 0) {
+                if (event.camera_input) {
+                    (void)miniapp_ai_camera_button(L, false);
+                } else if (miniapp_call_button(L, vm, event.button_id) != 0) {
                     miniapp_stop_current(&L, &vm);
                 }
+            } else if (event.type == MINIAPP_EVENT_LONG_HOLD && L && !alarm_ring_is_active()) {
+                if (event.camera_input) (void)miniapp_ai_camera_button(L, true);
             } else if (event.type == MINIAPP_EVENT_EXIT && L) {
                 miniapp_stop_current(&L, &vm);
 
@@ -2465,11 +3024,24 @@ static void miniapp_task(void *argument)
         }
         /* The audio worker can be blocked in synchronous network preparation. */
         miniapp_audio_poll();
+        if (L && vm) {
+            miniapp_fs_poll(L, alarm_ring_is_active());
+            if (miniapp_poll_ai(L, vm) != 0) miniapp_stop_current(&L, &vm);
+        }
         if (L && vm && !alarm_ring_is_active() &&
             miniapp_call_audio_state(L, vm) != 0) {
             miniapp_stop_current(&L, &vm);
         }
+        if (vm) miniapp_http_stream_poll_timeouts(vm);
         miniapp_http_response_t *response;
+        miniapp_http_request_t *stream_ready;
+        for (unsigned i = 0; L && vm && i < MINIAPP_HTTP_MAX_REQUESTS &&
+             (stream_ready = miniapp_http_take_stream_ready(vm)) != NULL; ++i) {
+            if (miniapp_call_http_upload_event(L, stream_ready) != 0) {
+                miniapp_stop_current(&L, &vm);
+                break;
+            }
+        }
         for (unsigned i = 0; i < MINIAPP_HTTP_MAX_REQUESTS &&
              (response = miniapp_http_take_result(vm, alarm_ring_is_active())) != NULL; ++i) {
             if (L && vm && response->request->generation == vm->http_generation &&
@@ -2513,6 +3085,7 @@ int miniapp_init(void)
     if (s_task) {
         return 0;
     }
+    if (miniapp_store_init() != 0) return -1;
     s_event_queue = xQueueCreate(8, sizeof(miniapp_event_t));
     s_http_queue = xQueueCreate(MINIAPP_HTTP_MAX_REQUESTS, sizeof(miniapp_http_request_t *));
     s_http_lock = xSemaphoreCreateMutex();
@@ -2626,6 +3199,8 @@ void miniapp_install_end(void)
 bool miniapp_matches(const miniapp_package_t *package)
 {
     bool match;
+    if (!package) return false;
+    /* The target version is part of the source covered by size/hash. */
     taskENTER_CRITICAL();
     match = s_active && s_current.size == package->size &&
             strcmp(s_current.id, package->id) == 0 &&
@@ -2636,18 +3211,24 @@ bool miniapp_matches(const miniapp_package_t *package)
     return match;
 }
 
-int miniapp_install(const miniapp_package_t *package, const char *source,
-                    char *error, size_t error_size)
+static int miniapp_install_internal(const miniapp_package_t *package, const char *source,
+                                   char *error, size_t error_size, bool persist)
 {
     if (!s_task || !package || !source || !error || !error_size ||
-        package->size == 0 || package->size > MINIAPP_SOURCE_MAX ||
+        !miniapp_app_id_valid(package->id) || package->size == 0 || package->size > MINIAPP_SOURCE_MAX ||
         memchr(source, '\0', package->size)) {
         if (error && error_size) {
             snprintf(error, error_size, "invalid Lua source or runtime unavailable");
         }
         return -1;
     }
-    miniapp_request_t request = {.package = package, .source = source, .result = -1};
+    miniapp_package_t resolved_package = *package;
+    if (miniapp_source_resolve_api(source, &resolved_package.api_version,
+                                   error, error_size) != 0) {
+        return -1;
+    }
+    miniapp_request_t request = {.package = &resolved_package, .source = source, .result = -1,
+                                .require_desktop = !persist, .persist = persist};
     request.done = xSemaphoreCreateBinary();
     if (!request.done) {
         snprintf(error, error_size, "not enough memory for install request");
@@ -2668,13 +3249,56 @@ int miniapp_install(const miniapp_package_t *package, const char *source,
     return request.result;
 }
 
+int miniapp_install(const miniapp_package_t *package, const char *source,
+                    char *error, size_t error_size)
+{
+    return miniapp_install_internal(package, source, error, error_size, true);
+}
+
+static void miniapp_reopen_worker(void *arg)
+{
+    (void)arg;
+    miniapp_package_t package;
+    char error[128] = {0};
+    char *source = miniapp_store_load(&package);
+    if (source) {
+        int result = miniapp_install_internal(&package, source, error, sizeof(error), false);
+        if (result == 0) LISA_LOGI(TAG, "restored stored miniapp id=%s", package.id);
+        else LISA_LOGW(TAG, "stored miniapp restore failed: %s", error);
+        lisa_mem_free(source);
+    }
+    miniapp_install_end();
+    vTaskDelete(NULL);
+}
+
+int miniapp_reopen(void)
+{
+    if (miniapp_is_active() || !miniapp_install_begin()) return -1;
+    if (xTaskCreate(miniapp_reopen_worker, "miniapp.restore", 4096, NULL, 4, NULL) != pdPASS) {
+        miniapp_install_end();
+        return -1;
+    }
+    return 0;
+}
+
 int miniapp_button_click(const char *button_id)
 {
     if (!MINIAPP_HAS_BUTTONS) return 0;
     if (!s_active || !button_id || strcmp(button_id, "function") != 0) {
         return -1;
     }
-    miniapp_event_t event = {.type = MINIAPP_EVENT_CLICK, .generation = s_buzzer_generation};
+    miniapp_event_t event = {.type = MINIAPP_EVENT_CLICK, .generation = s_buzzer_generation,
+                            .camera_input = miniapp_ai_camera_active()};
+    snprintf(event.button_id, sizeof(event.button_id), "%s", button_id);
+    return xQueueSend(s_event_queue, &event, 0) == pdTRUE ? 0 : -1;
+}
+
+int miniapp_button_long_hold(const char *button_id)
+{
+    if (!MINIAPP_HAS_BUTTONS) return 0;
+    if (!s_active || !button_id || strcmp(button_id, "function") != 0) return -1;
+    miniapp_event_t event = {.type = MINIAPP_EVENT_LONG_HOLD, .generation = s_buzzer_generation,
+                            .camera_input = miniapp_ai_camera_active()};
     snprintf(event.button_id, sizeof(event.button_id), "%s", button_id);
     return xQueueSend(s_event_queue, &event, 0) == pdTRUE ? 0 : -1;
 }

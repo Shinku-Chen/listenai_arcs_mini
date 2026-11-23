@@ -16,6 +16,7 @@ en-GB:
   recognizing: recognizing
   camera unavailable: Camera unavailable. Try again
   recognition error: recognition error
+  recognition timeout: recognition timed out, please try again
   please speak: Please speak
   cancel: Cancel
   delete: Delete

@@ -95,6 +95,7 @@ static bool get_png_frame_heap_need(const lv_img_dsc_t *frame, size_t *need_sing
     uint64_t width = frame->header.w;
     uint64_t height = frame->header.h;
     uint64_t pixel_count = width * height;
+#ifndef LISA_UI_PLATFORM_ARCS
     uint64_t rgba_size = pixel_count * PNG_DECODE_RGBA_BPP;
     uint64_t src_raw_size = (pixel_count * src_bpp + 7U) / 8U;
     uint64_t row_size = (width * src_bpp + 7U) / 8U;
@@ -104,15 +105,25 @@ static bool get_png_frame_heap_need(const lv_img_dsc_t *frame, size_t *need_sing
         scanline_size = src_raw_size + height * 8U;
     }
 
+#endif
     uint64_t compressed_size = frame->data_size;
+#ifdef LISA_UI_PLATFORM_ARCS
+    /* libpng: copied input, one RGBA row (non-interlaced) and RGB565+A
+     * output; Adam7 retains RGBA. The currently displayed frame is already
+     * allocated and therefore already excluded from the free-space query. */
+    if (width > 512 || height > 512 || interlace_method > 1) return false;
+    uint64_t output = pixel_count * (interlace_method ? 4U : 3U);
+    uint64_t row = interlace_method ? 0 : width * 4U;
+    uint64_t max_single = max_u64(compressed_size, max_u64(output, PNG_DECODE_RESERVE_BYTES));
+    uint64_t need_free64 = compressed_size + output + row + PNG_DECODE_RESERVE_BYTES;
+#else
     uint64_t max_single = max_u64(compressed_size, max_u64(scanline_size, max_u64(src_raw_size, rgba_size)));
     uint64_t peak_size = max_u64(compressed_size + scanline_size, scanline_size + src_raw_size);
-
     if (src_bpp != PNG_DECODE_RGBA_BPP * 8U || bit_depth != 8U) {
         peak_size = max_u64(peak_size, src_raw_size + rgba_size);
     }
-
     uint64_t need_free64 = peak_size + PNG_DECODE_RESERVE_BYTES;
+#endif
     uint64_t size_max = (uint64_t)((size_t)-1);
 
     if (max_single > size_max || need_free64 > size_max) {
@@ -266,8 +277,13 @@ bool lisa_ui_anim_ext_config_has_enough_heap(const lisa_ui_anim_ext_config_t *co
         return true;
     }
 
-    result->largest_free = heap_caps_get_largest_free_block(MALLOC_CAP_PID2);
-    result->free_size = heap_caps_get_free_size(MALLOC_CAP_PID2);
+#ifdef LISA_UI_PLATFORM_ARCS
+    const uint32_t decode_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+#else
+    const uint32_t decode_caps = MALLOC_CAP_PID2;
+#endif
+    result->largest_free = heap_caps_get_largest_free_block(decode_caps);
+    result->free_size = heap_caps_get_free_size(decode_caps);
 
     return result->largest_free >= result->need_single && result->free_size >= result->need_free;
 }

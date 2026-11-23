@@ -407,7 +407,12 @@ static void app_button_dispatch_action(voice_msg_button_action_t action)
         app_button_handle_triple_click();
         break;
     case VOICE_MSG_BUTTON_ACTION_QUADRUPLE_CLICK:
-        /* 四击：预留，当前无操作。 */
+        /* 四击仅在桌面恢复本地小应用，不依赖云端连接。 */
+#ifdef CONFIG_MINIAPP
+        if (lisa_ui_nav_scr_get_top_id() == LISA_UI_NAV_SCR_ID_HOME) {
+            (void)miniapp_reopen();
+        }
+#endif
         break;
     case VOICE_MSG_BUTTON_ACTION_QUINTUPLE_CLICK:
     case VOICE_MSG_BUTTON_ACTION_SEXTUPLE_CLICK:
@@ -456,12 +461,18 @@ static void app_button_on_changed(void *unused, uint32_t msg_id, void *data,
     if (miniapp_is_active()) {
         if (evt->action == VOICE_MSG_BUTTON_ACTION_CLICK) {
             (void)miniapp_button_click("function");
+        } else if (evt->action == VOICE_MSG_BUTTON_ACTION_LONG_HOLD) {
+            (void)miniapp_button_long_hold("function");
         }
         return;
     }
 #endif
 
     /* 云端异常时，部分按键只负责打开错误或绑定信息页。 */
+    if (evt->action == VOICE_MSG_BUTTON_ACTION_QUADRUPLE_CLICK) {
+        app_button_dispatch_action(evt->action);
+        return;
+    }
     if (app_button_redirect_to_cloud_info(evt->action)) {
         return;
     }

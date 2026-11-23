@@ -1,0 +1,8 @@
+# Guardian requires a programmer registry even when only linux runners are used.
+# Keep a no-op entry here so host-side tests can run without board programming.
+
+programmers:
+  noop:
+    commands:
+      - "echo programming skipped for linux runner"
+    log_file: "program.log"

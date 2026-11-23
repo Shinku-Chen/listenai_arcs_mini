@@ -97,7 +97,22 @@ struct adb_shell_context {
     bool exit_only;
     bool output_enabled;
     char *command;
+    bool shell_v2;
+    bool exec_raw;
 };
+
+static bool next_shell_v2;
+static bool next_exec_raw;
+
+void adb_shell_set_v2(bool enabled)
+{
+    next_shell_v2 = enabled;
+}
+
+void adb_shell_set_exec(bool enabled)
+{
+    next_exec_raw = enabled;
+}
 
 static bool adb_shell_wait_tx_ready(struct adb_shell_context *ctx)
 {
@@ -119,6 +134,21 @@ static bool adb_shell_send_remote(struct adb_shell_context *ctx,
 
     adb_service_write_remote(ctx->s, data, (int)len);
     return true;
+}
+
+static bool adb_shell_send_v2(struct adb_shell_context *ctx, uint8_t id,
+                              const uint8_t *data, size_t len)
+{
+    uint8_t *packet;
+    bool ok;
+    if (len + 1U > MAX_PAYLOAD) return false;
+    packet = ADB_MALLOC(len + 1U);
+    if (packet == NULL) return false;
+    packet[0] = id;
+    if (len > 0U) memcpy(packet + 1U, data, len);
+    ok = adb_shell_send_remote(ctx, packet, len + 1U);
+    ADB_FREE(packet);
+    return ok;
 }
 
 static void adb_shell_log_output(const uint8_t *log, uint32_t len, void *data)
@@ -236,7 +266,13 @@ static void shell_task_flush_tx(struct adb_shell_context *ctx)
         if (data != NULL) {
             size_t received = xStreamBufferReceive(ctx->tx_stream, data, len, 0);
             if (received > 0 && !ctx->closing) {
-                adb_shell_send_remote(ctx, data, received);
+                if (ctx->exec_raw) {
+                    adb_shell_send_remote(ctx, data, received);
+                } else if (ctx->shell_v2) {
+                    adb_shell_send_v2(ctx, 1U, data, received);
+                } else {
+                    adb_shell_send_remote(ctx, data, received);
+                }
             }
             ADB_FREE(data);
         }
@@ -304,7 +340,14 @@ static void shell_task(void *arg)
             shell_task_flush_tx(ctx);
             token = strtok_r(NULL, ";", &saveptr);
         }
-        if (adb_shell_wait_tx_ready(ctx)) {
+        if (ctx->exec_raw) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            adb_close(ctx->s->local_id, ctx->s->remote_id);
+        } else if (ctx->shell_v2) {
+            uint8_t status[4] = {0};
+            adb_shell_send_v2(ctx, 3U, status, sizeof(status));
+            adb_close(ctx->s->local_id, ctx->s->remote_id);
+        } else if (adb_shell_wait_tx_ready(ctx)) {
             adb_close(ctx->s->local_id, ctx->s->remote_id);
         }
         goto finished;
@@ -421,6 +464,10 @@ static int adb_shell_open(struct adb_service *s, const uint8_t *args)
     ADB_LOGI("adb shell open, local_id:%d, remote_id:%d\n", s->local_id, s->remote_id);
 
     ctx->s = s;
+    ctx->shell_v2 = next_shell_v2;
+    next_shell_v2 = false;
+    ctx->exec_raw = next_exec_raw;
+    next_exec_raw = false;
     s->data = ctx;
     curr_service = s;
 
@@ -509,6 +556,28 @@ static void adb_shell_ready(struct adb_service *s)
 static void adb_shell_write_remote(struct adb_service *s, uint8_t *data, int len)
 {
     adb_service_write_remote(s, data, len);
+}
+
+int adb_shell_write_binary(const uint8_t *data, int size)
+{
+    if (curr_service == NULL || curr_service->data == NULL || data == NULL || size <= 0) {
+        return -1;
+    }
+
+    struct adb_shell_context *ctx = curr_service->data;
+    while (size > 0) {
+        int chunk = size > MAX_PAYLOAD ? MAX_PAYLOAD : size;
+        if (!(ctx->exec_raw ? (adb_service_write_remote(ctx->s, (uint8_t *)data, chunk),
+                               vTaskDelay(pdMS_TO_TICKS(50)), true) :
+              ctx->shell_v2 ? adb_shell_send_v2(ctx, 1U, data, (size_t)chunk) :
+              adb_shell_send_remote(ctx, (uint8_t *)data, (size_t)chunk))) {
+            return -1;
+        }
+        data += chunk;
+        size -= chunk;
+    }
+
+    return 0;
 }
 
 static int adb_shell_write_datas(const char *data, int size)

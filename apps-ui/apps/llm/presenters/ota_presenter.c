@@ -19,6 +19,18 @@ struct ota_nav_scr_data {
 static void model_ota_on_state_change(const ota_state_t *state, void *arg);
 static void ota_auto_home_timer_cb(lv_timer_t *timer);
 
+static void ota_update_ui_ready(struct ota_nav_scr_data *scr_data)
+{
+    if (scr_data->state.state != OTA_STATE_UPDATING || scr_data->state.bytes_processed != 0) {
+        return;
+    }
+
+    /* 在 UI 线程刷新完整首屏后，才允许 OTA 播报、擦除和下载。 */
+    lv_obj_invalidate(scr_data->view);
+    lv_refr_now(NULL);
+    ota_manager_notify_ui_ready();
+}
+
 static bool ota_state_is_failed(ota_state_e state)
 {
     return state == OTA_STATE_APP_FAILED || state == OTA_STATE_RESOURCE_FAILED;
@@ -77,6 +89,8 @@ static void model_ota_on_state_change(const ota_state_t *state, void *arg)
 
     lisa_ui_ota_view_update(scr_data->view, &scr_data->state);
 
+    ota_update_ui_ready(scr_data);
+
     if (ota_state_is_failed(state->state)) {
         ota_auto_home_start(scr_data);
     } else {
@@ -121,6 +135,8 @@ static int ota_nav_scr_show(const struct lisa_ui_nav_scr *scr, void *data)
     }
 
     lv_obj_clear_flag(scr_data->view, LV_OBJ_FLAG_HIDDEN);
+
+    ota_update_ui_ready(scr_data);
 
     return 0;
 }

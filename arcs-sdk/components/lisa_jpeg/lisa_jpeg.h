@@ -127,6 +127,10 @@ static inline void lisa_jpeg_reset(void)
 /* Validate a complete supported baseline JPEG; returns zero on success. */
 int lisa_jpeg_get_info(const uint8_t *data, uint32_t size, uint16_t *width, uint16_t *height);
 /* Validated, capacity-checked RGB565 decode. Serialize with encode operations. */
+/* Release idle decoder scratch caches, not decoded image output. The caller
+ * must hold its codec lock and ensure no encoder/decoder DMA is active. */
+void lisa_jpeg_decoder_release_cache(void);
+
 uint32_t lisa_jpeg_decoder_bounded(const uint8_t *data, uint32_t size, uint8_t *output,
                                    uint32_t capacity, uint16_t *width, uint16_t *height);
 

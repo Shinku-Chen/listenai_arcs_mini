@@ -229,6 +229,15 @@ int service_brightness_set_blanked(bool blanked)
         return -1;
     }
 
+    if (blanked) {
+        /* 面板休眠不会关闭背光，逻辑亮度 0 也仍映射为 1%。 */
+        ret = lisa_display_set_brightness(s_display_device, 0);
+        if (ret != 0) {
+            LOGE("Failed to turn off display backlight: %d", ret);
+            return ret;
+        }
+    }
+
     ret = blanked ? lisa_display_blanking_on(s_display_device)
                   : lisa_display_blanking_off(s_display_device);
     if (ret != 0) {

@@ -4,6 +4,7 @@ target_sources(
     lisa_ui_anim_ext.c
     lisa_ui_anim.c
     lisa_ui_toast.c
+    lisa_ui_button_hint.c
 )
 
 target_include_directories(

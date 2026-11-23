@@ -5,10 +5,8 @@ target_sources(
     ${LISA_UI_LIB_NAME}
     PRIVATE
     info_view.c
-    setting_view.c
     lisa_ui_llm_base.c
     lisa_ui_llm_primary.c
-    lisa_ui_keyboard_input.c
     alarm_success_view.c
     alarm_ring_view.c
     quota_qrcode_view.c
@@ -28,3 +26,7 @@ target_include_directories(
     PRIVATE
     ./
 )
+
+if(NOT CONFIG_BOARD_ARCS_MINI OR CONFIG_UI_GALLERY)
+    target_sources(${LISA_UI_LIB_NAME} PRIVATE setting_view.c lisa_ui_keyboard_input.c)
+endif()

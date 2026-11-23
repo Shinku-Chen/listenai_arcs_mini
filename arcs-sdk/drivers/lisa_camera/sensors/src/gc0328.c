@@ -197,25 +197,32 @@ static int set_window(sensor_t *sensor, int16_t x, int16_t y, uint16_t w, uint16
     return ret;
 }
 
-/* ---- set_subsample: 跳采比例 (0x59) + 使能 (0x5A) ------------------------- */
+/* ---- set_subsample: 跳采比例 (0x59) 与整数采样模式 (0x5A) ------------------------- */
 
 static int set_subsample(sensor_t *sensor, uint8_t row_ratio, uint8_t col_ratio)
 {
-    if (row_ratio < 1 || row_ratio > 7) row_ratio = 1;
-    if (col_ratio < 1 || col_ratio > 7) col_ratio = 1;
+    if (row_ratio < 1 || row_ratio > 7 || col_ratio < 1 || col_ratio > 7) {
+        return -1;
+    }
 
-    int ret = 0;
-    ret |= write_reg(sensor->slv_addr, RESET_RELATED, 0x00);
-    /* 0x59: [7:4]=row ratio, [3:0]=col ratio */
-    ret |= write_reg(sensor->slv_addr, P0_SUBSAMPLE_RATIO, (row_ratio << 4) | col_ratio);
-    /* ROW_EN | COL_EN: 行列跳采使能
-     * NEIGHBOR_AVG:     邻域平均, 减少跳采锯齿
-     * EXTEND_PCLK:      扩展 PCLK 脉宽, 保证 DVP 采样稳定 */
-    ret |= write_reg(sensor->slv_addr, P0_SUBSAMPLE_MODE,
-                     P0_SUBSAMPLE_MODE_ROW_EN
-                     | P0_SUBSAMPLE_MODE_COL_EN
-                     | P0_SUBSAMPLE_MODE_NEIGHBOR_AVG
-                     | P0_SUBSAMPLE_MODE_EXTEND_PCLK);
+    int ret = write_reg(sensor->slv_addr, RESET_RELATED, 0x00);
+    if (ret != 0) {
+        return ret;
+    }
+    int mode = read_reg(sensor->slv_addr, P0_SUBSAMPLE_MODE);
+    if (mode < 0) {
+        return mode;
+    }
+    ret = write_reg(sensor->slv_addr, P0_SUBSAMPLE_RATIO, (row_ratio << 4) | col_ratio);
+    /* Integer 1/N sampling uses zero selection tables and cut mode. Preserve
+     * the ISP's existing averaging, vacancy and output-clock settings. */
+    for (uint8_t reg = P0_SUBSAMPLE_ROW_N1; reg <= P0_SUBSAMPLE_COL_N4 && ret == 0; reg++) {
+        ret = write_reg(sensor->slv_addr, reg, 0);
+    }
+    if (ret == 0) {
+        ret = write_reg(sensor->slv_addr, P0_SUBSAMPLE_MODE,
+                        mode & ~(P0_SUBSAMPLE_MODE_USE_ROW | P0_SUBSAMPLE_MODE_USE_COL));
+    }
     if (ret == 0) {
         CAMERA_LOGD(TAG"subsample row=1/%u col=1/%u", row_ratio, col_ratio);
     }
@@ -251,33 +258,40 @@ static int set_vflip(sensor_t *sensor, int enable)
 
 static int get_window(sensor_t *sensor, uint16_t *w, uint16_t *h)
 {
-    int ret = 0;
-    uint8_t h_high, h_low, w_high, w_low;
-    uint8_t ratio_reg;
+    static const uint8_t regs[] = {
+        P0_OUT_WIN_HEIGHT_HIGH, P0_OUT_WIN_HEIGHT_LOW,
+        P0_OUT_WIN_WIDTH_HIGH, P0_OUT_WIN_WIDTH_LOW, P0_SUBSAMPLE_RATIO,
+    };
+    uint8_t values[sizeof(regs)];
 
-    /* 读取 crop 窗口尺寸 (0x55-0x58) 和跳采比例 (0x59)，
-     * 返回跳采后的有效输出分辨率 = crop / ratio */
-    ret |= write_reg(sensor->slv_addr, RESET_RELATED, 0x00);
+    /* Read the absolute crop and sampling configuration. Do not publish
+     * dimensions if an I2C error leaves any register value unknown. */
+    int ret = write_reg(sensor->slv_addr, RESET_RELATED, 0x00);
+    if (ret != 0) {
+        return ret;
+    }
+    for (size_t i = 0; i < sizeof(regs); i++) {
+        ret = read_reg(sensor->slv_addr, regs[i]);
+        if (ret < 0) {
+            return ret;
+        }
+        values[i] = (uint8_t)ret;
+    }
 
-    h_high = read_reg(sensor->slv_addr, P0_OUT_WIN_HEIGHT_HIGH);
-    h_low  = read_reg(sensor->slv_addr, P0_OUT_WIN_HEIGHT_LOW);
-    w_high = read_reg(sensor->slv_addr, P0_OUT_WIN_WIDTH_HIGH);
-    w_low  = read_reg(sensor->slv_addr, P0_OUT_WIN_WIDTH_LOW);
-    ratio_reg = read_reg(sensor->slv_addr, P0_SUBSAMPLE_RATIO);
-
-    uint16_t crop_w = (w_high << 8) | w_low;
-    uint16_t crop_h = (h_high << 8) | h_low;
-
-    /* 0x59[7:4]=row, [3:0]=col */
-    uint8_t row_ratio = (ratio_reg >> 4) & 0x0F;
-    uint8_t col_ratio = ratio_reg & 0x0F;
-    if (row_ratio == 0) row_ratio = 1;
-    if (col_ratio == 0) col_ratio = 1;
+    uint16_t crop_h = ((uint16_t)values[0] << 8) | values[1];
+    uint16_t crop_w = ((uint16_t)values[2] << 8) | values[3];
+    uint8_t row_ratio = (values[4] >> 4) & 0x0F;
+    uint8_t col_ratio = values[4] & 0x0F;
+    if (row_ratio == 0) {
+        row_ratio = 1;
+    }
+    if (col_ratio == 0) {
+        col_ratio = 1;
+    }
 
     *w = crop_w / col_ratio;
     *h = crop_h / row_ratio;
-
-    return ret;
+    return 0;
 }
 
 static int set_colorbar(sensor_t *sensor, int enable)

@@ -155,6 +155,9 @@ typedef struct {
     bool enable_colorbar;                    /* 测试模式 (colorbar) */
     void *mem_pool;                          /* 内存地址指针,如果外部有传递内存地址,则使用外部内存进行buffer分配*/
     uint32_t mem_pool_size;                 /* 内存池大小 (字节) */
+    /* Configure crop/subsampling before allocating buffers. When true,
+     * attach_bus allocates buffers for the final sensor geometry. */
+    bool defer_fb_alloc;
 } lisa_camera_config_t;
 
 /**

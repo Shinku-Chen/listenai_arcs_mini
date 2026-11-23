@@ -6,7 +6,7 @@
 # 注意：Zig adapter (`labs/zig/adapter`) 已随主仓源码分发，不再作为 git 子模块同步。
 # 子命令:
 #   check              完整环境检测报告
-#   setup              安装工具链（即使已存在也重新安装）
+#   setup              安装工具链和 Lisem（即使已存在也重新安装）
 #   submodule sync     清理孤儿子模块 + 初始化/更新
 #   submodule status   查看子模块状态
 #   submodule clean    清理孤儿子模块（交互式）
@@ -112,6 +112,19 @@ _env_set_toolchain_from_path() {
 # ─── 在父目录中查找 dev-tools ─────────────────────────────────────────────────
 
 _env_find_dev_tools() {
+    # 显式安装目录 / 已生效工具链优先，Lisem 与现有开发工具共用父目录。
+    if [ -n "${LISTENAI_HOME:-}" ]; then
+        _ENV_DEV_TOOLS_PATH="$LISTENAI_HOME"
+        return 0
+    fi
+    if _env_tools_valid; then
+        _ENV_DEV_TOOLS_PATH="$(dirname "$LISTENAI_TOOLS_PATH")"
+        return 0
+    fi
+    if _env_toolchain_valid; then
+        _ENV_DEV_TOOLS_PATH="$(dirname "$NUCLEI_TOOLCHAIN_PATH")"
+        return 0
+    fi
     # 优先检查 ~/.listenai
     if [ -d "${HOME}/.listenai" ]; then
         _ENV_DEV_TOOLS_PATH="${HOME}/.listenai"
@@ -133,6 +146,7 @@ _env_find_dev_tools() {
 
 _env_set_from_dev_tools() {
     local dev_tools_path="$1"
+    export LISEM_PATH="$dev_tools_path/lisem"
 
     local toolchain_path="$dev_tools_path/$_ENV_TOOLCHAIN_DIR_NAME"
     _env_use_toolchain_path "$toolchain_path" || true
@@ -143,12 +157,120 @@ _env_set_from_dev_tools() {
     fi
 }
 
+_env_lisem_cli() {
+    [ -n "${LISEM_PATH:-}" ] || return 1
+    if [[ "$(_env_host_os)" == "Darwin" ]]; then
+        printf '%s\n' "$LISEM_PATH/Lisem.app/Contents/MacOS/lisem"
+    else
+        printf '%s\n' "$LISEM_PATH/lisem"
+    fi
+}
+
+_env_lisem_valid() {
+    local cli
+    cli=$(_env_lisem_cli) && [ -x "$cli" ] && "$cli" --version &>/dev/null
+}
+
+_env_install_lisem() (
+    local dev_tools_path="$1"
+    local force="${2:-false}"
+    local lisem_version="1.4.2"
+    local host_os="$(_env_host_os)"
+    local host_arch="$(_env_host_arch)"
+    local package_name cli_relative lisem_sha256
+
+    if [ "$force" = false ] && _env_lisem_valid; then
+        _env_ok "Lisem 已存在，跳过"
+        return 0
+    fi
+
+    case "$host_os/$host_arch" in
+        Linux/x86_64)
+            package_name="Lisem-linux-x86_64.tar.gz"
+            lisem_sha256="05caf1a442693b471b71e5ce32600aa87130695be09c9ddf9755ba2b882fbe44"
+            cli_relative="lisem"
+            ;;
+        Darwin/arm64|Darwin/aarch64)
+            package_name="Lisem-darwin-aarch64.tar.gz"
+            lisem_sha256="a3afa3b7070ca0ba189459a827896a15fa7a1d772ee29cbe902e91e42c8e29dd"
+            cli_relative="Lisem.app/Contents/MacOS/lisem"
+            ;;
+        *)
+            _env_miss "当前未配置 Lisem 下载包: $host_os $host_arch"
+            return 1
+            ;;
+    esac
+
+    local lisem_url="http://listenai-firmware-delivery.oss-cn-beijing.aliyuncs.com/ARCS/solution/lisem/${lisem_version}/${package_name}"
+    local tmp_dir
+    mkdir -p "$dev_tools_path" || return 1
+    tmp_dir=$(mktemp -d "$dev_tools_path/.lisem-install.XXXXXX") || return 1
+    # 使用子 shell 清理临时文件，不影响 source 调用方的 trap。
+    trap 'rm -rf "$tmp_dir"' EXIT
+    local tmp_file="$tmp_dir/$package_name"
+
+    _env_info "正在下载 Lisem ${lisem_version}..."
+    if command -v wget &>/dev/null; then
+        wget -O "$tmp_file" "$lisem_url" || return 1
+    elif command -v curl &>/dev/null; then
+        curl -L --fail -o "$tmp_file" "$lisem_url" || return 1
+    else
+        _env_miss "未找到 wget 或 curl，请先安装下载工具"
+        return 1
+    fi
+
+    local downloaded_sha256
+    if command -v sha256sum &>/dev/null; then
+        downloaded_sha256=$(sha256sum "$tmp_file" | awk '{print $1}')
+    elif command -v shasum &>/dev/null; then
+        downloaded_sha256=$(shasum -a 256 "$tmp_file" | awk '{print $1}')
+    else
+        _env_miss "未找到 sha256sum 或 shasum，无法校验 Lisem 下载包"
+        return 1
+    fi
+    if [ "$downloaded_sha256" != "$lisem_sha256" ]; then
+        _env_miss "Lisem SHA-256 校验失败"
+        return 1
+    fi
+
+    mkdir -p "$tmp_dir/unpack" || return 1
+    tar -xzf "$tmp_file" -C "$tmp_dir/unpack" || return 1
+    local extracted_root="" candidate
+    for candidate in "$tmp_dir/unpack" "$tmp_dir/unpack"/*; do
+        if [ -x "$candidate/$cli_relative" ]; then
+            extracted_root="$candidate"
+            break
+        fi
+    done
+    if [ -z "$extracted_root" ] || ! "$extracted_root/$cli_relative" --version; then
+        _env_miss "Lisem 下载包结构异常或无法运行"
+        return 1
+    fi
+
+    local lisem_path="$dev_tools_path/lisem"
+    local backup_path=""
+    if [ -e "$lisem_path" ]; then
+        backup_path="${lisem_path}.backup.$(/bin/date +%Y%m%d%H%M%S 2>/dev/null || date +%s)"
+        mv "$lisem_path" "$backup_path" || return 1
+        _env_info "已备份旧 Lisem: $backup_path"
+    fi
+    if ! mv "$extracted_root" "$lisem_path"; then
+        [ -z "$backup_path" ] || mv "$backup_path" "$lisem_path"
+        return 1
+    fi
+    _env_ok "Lisem ${lisem_version} 安装完成: $lisem_path"
+)
+
 # ─── PATH 注入 ────────────────────────────────────────────────────────────────
 
 _env_setup_path() {
     export ARCS_BASE="$_ENV_SDK_DIR"
 
     local paths_to_add=()
+    local lisem_cli
+    if lisem_cli=$(_env_lisem_cli) && [ -f "$lisem_cli" ]; then
+        paths_to_add+=("$(dirname "$lisem_cli")")
+    fi
 
     # cskburn — macOS 不能把 Linux ELF 的 tools/burn/cskburn 放到 PATH 前面。
     if [[ "$(_env_host_os)" == "Darwin" ]]; then
@@ -391,6 +513,17 @@ _env_check() {
         has_error=true
     fi
 
+    # Lisem
+    if _env_lisem_valid; then
+        local lisem_cli
+        lisem_cli=$(_env_lisem_cli)
+        _env_ok "Lisem               $("$lisem_cli" --version)"
+        _env_info "                    $LISEM_PATH"
+    else
+        _env_miss "Lisem               未就绪（source env.sh 安装）"
+        has_error=true
+    fi
+
     # ccache（可选）
     if command -v ccache &>/dev/null; then
         local ccache_ver
@@ -462,6 +595,7 @@ _env_info_cmd() {
     _env_info "ARCS_BASE           ${ARCS_BASE:-未设置}"
     _env_info "NUCLEI_TOOLCHAIN    ${NUCLEI_TOOLCHAIN_PATH:-未设置}"
     _env_info "LISTENAI_TOOLS      ${LISTENAI_TOOLS_PATH:-未设置}"
+    _env_info "LISEM_PATH          ${LISEM_PATH:-未设置}"
 }
 
 # ─── 默认行为 ─────────────────────────────────────────────────────────────────
@@ -496,6 +630,16 @@ _env_default() {
         fi
         _env_install_toolchain "$_ENV_DEV_TOOLS_PATH"
         _env_set_from_dev_tools "$_ENV_DEV_TOOLS_PATH"
+    fi
+
+    # 即使编译工具已安装，也补装 Lisem；已有模拟器时无需联网。
+    if [ -z "${_ENV_DEV_TOOLS_PATH:-}" ]; then
+        _env_find_dev_tools || _ENV_DEV_TOOLS_PATH="${HOME}/.listenai"
+    fi
+    export LISEM_PATH="$_ENV_DEV_TOOLS_PATH/lisem"
+    if ! _env_install_lisem "$_ENV_DEV_TOOLS_PATH"; then
+        _env_miss "Lisem               安装失败，请检查网络后重试"
+        has_problem=true
     fi
 
     # 最终验证
@@ -551,6 +695,7 @@ _env_default() {
         echo ""
         _env_ok "环境就绪"
     fi
+    [ "$has_problem" = false ]
 }
 
 # ─── 命令路由 ─────────────────────────────────────────────────────────────────
@@ -571,6 +716,9 @@ _env_main() {
                     _env_set_from_dev_tools "$_ENV_DEV_TOOLS_PATH"
                 fi
             fi
+            if _env_find_dev_tools; then
+                export LISEM_PATH="$_ENV_DEV_TOOLS_PATH/lisem"
+            fi
             _env_setup_path
             _env_check
             ;;
@@ -578,7 +726,11 @@ _env_main() {
             if ! _env_find_dev_tools; then
                 _ENV_DEV_TOOLS_PATH="${HOME}/.listenai"
             fi
-            if _env_install_toolchain "$_ENV_DEV_TOOLS_PATH" true; then
+            local install_failed=false
+            _env_install_toolchain "$_ENV_DEV_TOOLS_PATH" true || install_failed=true
+            export LISEM_PATH="$_ENV_DEV_TOOLS_PATH/lisem"
+            _env_install_lisem "$_ENV_DEV_TOOLS_PATH" true || install_failed=true
+            if [ "$install_failed" = false ]; then
                 _env_set_from_dev_tools "$_ENV_DEV_TOOLS_PATH"
                 _env_setup_path
                 _env_ok "工具链安装完成，环境变量已设置"
@@ -586,6 +738,7 @@ _env_main() {
                 _env_set_from_dev_tools "$_ENV_DEV_TOOLS_PATH"
                 _env_setup_path
                 _env_miss "部分工具安装失败，请检查网络后重试"
+                return 1
             fi
             ;;
         submodule)
@@ -602,6 +755,9 @@ _env_main() {
                     _env_set_from_dev_tools "$_ENV_DEV_TOOLS_PATH"
                 fi
             fi
+            if _env_find_dev_tools; then
+                export LISEM_PATH="$_ENV_DEV_TOOLS_PATH/lisem"
+            fi
             _env_info_cmd
             ;;
         help|-h|--help)
@@ -612,7 +768,7 @@ _env_main() {
             echo "命令:"
             echo "  (无参数)           检测环境 → 缺失则安装 → 设置变量 → 检测子模块"
             echo "  check              完整环境检测报告"
-            echo "  setup              安装工具链"
+            echo "  setup              重装工具链和 Lisem 1.4.2"
             echo "  submodule sync     清理孤儿 + 初始化/更新子模块"
             echo "  submodule status   查看子模块状态"
             echo "  submodule clean    清理孤儿子模块（交互式）"
@@ -627,7 +783,8 @@ _env_main() {
 }
 
 # 执行
-_env_main "$@"
+_ENV_RESULT=0
+_env_main "$@" || _ENV_RESULT=$?
 
 # 清理内部函数，避免污染用户 shell
 unset -f _env_main _env_default _env_check _env_check_deps _env_install_toolchain
@@ -635,5 +792,11 @@ unset -f _env_set_from_dev_tools _env_setup_path _env_find_dev_tools _env_info_c
 unset -f _env_toolchain_valid _env_tools_valid _env_use_toolchain_path _env_set_toolchain_from_path _env_host_os _env_host_arch
 unset -f _env_submodule_sync _env_submodule_status _env_submodule_clean _env_submodule_check_quick
 unset -f _env_ok _env_warn _env_miss _env_info _env_header
+unset -f _env_lisem_cli _env_lisem_valid _env_install_lisem
 unset _env_color_reset _env_color_green _env_color_yellow _env_color_red _env_color_cyan _env_color_bold
 unset _ENV_SDK_DIR _ENV_DEV_TOOLS_DIR_NAME _ENV_TOOLCHAIN_DIR_NAME _ENV_TOOLS_DIR_NAME _ENV_DEV_TOOLS_PATH
+if [ "$_ENV_RESULT" -ne 0 ]; then
+    unset _ENV_RESULT
+    return 1
+fi
+unset _ENV_RESULT

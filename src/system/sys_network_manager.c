@@ -29,7 +29,8 @@ typedef struct {
     bool wifi_available;
     bool switching;
     bool modem_started;
-    bool network_connected;
+    bool probe_connected;
+    bool cloud_connected;
     sys_network_mode_t current_mode;
     sys_network_mode_t pending_mode;
     bool pending_persist;
@@ -46,6 +47,13 @@ static bool sys_network_mode_is_valid(sys_network_mode_t mode)
            mode == SYS_NETWORK_MODE_MODEM;
 }
 
+/* An established cloud transport also proves reachability while SNTP retries. */
+static bool sys_network_is_connected(void)
+{
+    return s_mgr.active_bearer != SYS_NETWORK_BEARER_NONE &&
+           (s_mgr.probe_connected || s_mgr.cloud_connected);
+}
+
 static void sys_network_sync_app_data(void)
 {
     struct app_datas *app_datas = get_app_datas();
@@ -56,7 +64,7 @@ static void sys_network_sync_app_data(void)
 
     app_datas->network_mode = (uint8_t)s_mgr.current_mode;
     app_datas->active_bearer = (uint8_t)s_mgr.active_bearer;
-    app_datas->network_connected = s_mgr.network_connected ? 1U : 0U;
+    app_datas->network_connected = sys_network_is_connected() ? 1U : 0U;
     app_datas->network_switching = s_mgr.switching ? 1U : 0U;
     app_datas->modem_connected = s_mgr.modem_started ? 1U : 0U;
 }
@@ -64,8 +72,11 @@ static void sys_network_sync_app_data(void)
 /* 唯一的 bearer 状态变更入口：更新 s_mgr + 回写 app_datas + (可选)发消息 + (上线时)触发 probe */
 static void sys_network_set_bearer(sys_network_bearer_t bearer, uint32_t msg)
 {
+    if (s_mgr.active_bearer != bearer) {
+        s_mgr.cloud_connected = false;
+    }
     s_mgr.active_bearer = bearer;
-    s_mgr.network_connected = false;
+    s_mgr.probe_connected = false;
     sys_network_sync_app_data();
 
     if (msg != 0) {
@@ -335,11 +346,21 @@ void sys_network_report_probe_result(bool connected)
     }
 
     if (s_mgr.active_bearer == SYS_NETWORK_BEARER_NONE) {
-        s_mgr.network_connected = false;
+        s_mgr.probe_connected = false;
         return;
     }
 
-    s_mgr.network_connected = connected;
+    s_mgr.probe_connected = connected;
+    sys_network_sync_app_data();
+}
+
+void sys_network_report_cloud_result(bool connected)
+{
+    if (!s_mgr.inited) {
+        return;
+    }
+
+    s_mgr.cloud_connected = connected && s_mgr.active_bearer != SYS_NETWORK_BEARER_NONE;
     sys_network_sync_app_data();
 }
 
@@ -351,7 +372,7 @@ int sys_network_get_status(sys_network_status_t *status)
 
     status->mode = s_mgr.current_mode;
     status->active_bearer = s_mgr.active_bearer;
-    status->connected = s_mgr.network_connected;
+    status->connected = sys_network_is_connected();
     status->switching = s_mgr.switching;
     status->wifi_available = s_mgr.wifi_available;
     status->wifi_connected = s_mgr.wifi_available && sys_wifi_is_connected();

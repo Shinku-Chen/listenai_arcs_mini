@@ -39,6 +39,13 @@
 #define TAG "app_ble"
 #include "lisa_log.h"
 
+/* Value consumed by the pairing/provisioning client to select board assets. */
+#if defined(CONFIG_BOARD_ARCS_MINI3)
+#define APP_BLE_BOARD_TYPE "arcs-mini3"
+#else
+#define APP_BLE_BOARD_TYPE "arcs-mini2"
+#endif
+
 /*
  * BLE ADV data
  */
@@ -294,8 +301,8 @@ uint16_t netcfg_bles_profile_set_cb(uint8_t conidx, uint8_t att_idx, uint16_t op
 
         char auth_info[256] = {0};
         snprintf(auth_info, sizeof(auth_info),
-                 "{\"code\":0,\"product_id\":\"%s\",\"device_id\":\"%s\"}",
-                 product_id, device_id);
+                 "{\"code\":0,\"product_id\":\"%s\",\"device_id\":\"%s\",\"board_type\":\"%s\"}",
+                 product_id, device_id, APP_BLE_BOARD_TYPE);
 
         LISA_LOGI(TAG, "auth info: %s", auth_info);
         ble_netcfg_bles_send_notify_custom_data(conidx, strlen(auth_info), (uint8_t *)auth_info);

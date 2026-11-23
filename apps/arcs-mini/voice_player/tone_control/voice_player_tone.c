@@ -10,6 +10,7 @@
 #include "lisa_log.h"
 
 #include "app_player.h"
+#include "service_power_policy.h"
 #include "voice_intent_mgr.h"
 #include "voice_msg.h"
 #include "voice_player_comm.h"
@@ -62,6 +63,7 @@ typedef struct {
 
 static tone_context_t s_tone_ctx;
 static QueueHandle_t s_tone_command_queue;
+static bool s_tone_audio_active;
 
 /* ==================== 并发边界 ==================== */
 
@@ -136,6 +138,18 @@ static void voice_player_prompt_tone_exit(void)
 
 /* ==================== 内部工具：播放生命周期 ==================== */
 
+/* 调用方持有 tone 锁；底层播放已经终止后才能归还音频电源。 */
+static void tone_audio_release_if_idle(void)
+{
+    if (s_tone_audio_active && s_tone_ctx.state == TONE_STATE_IDLE) {
+        int ret = service_power_policy_set_tone_active(false);
+        if (ret != 0) {
+            LOGW("tone audio suspend failed: %d", ret);
+        }
+        s_tone_audio_active = false;
+    }
+}
+
 /*
  * 启动一条请求并同步更新 current/state。调用方持有 s_tone_ctx.lock。
  * entered_prompt 只记录本次调用是否压入 intent，播放启动失败时据此回滚。
@@ -147,6 +161,17 @@ static bool tone_start(const tone_request_t *request)
     if (request == NULL || request->url == NULL) {
         LOGW("tone request is null, skip");
         return false;
+    }
+
+    /* A delayed network notification can arrive after the DAC was suspended.
+     * Restore it before starting a track, so its renderer can drain and stop. */
+    if (!s_tone_audio_active) {
+        int ret = service_power_policy_set_tone_active(true);
+        if (ret != 0) {
+            LOGW("tone audio restore failed: %d", ret);
+            return false;
+        }
+        s_tone_audio_active = true;
     }
 
     if (request->prompt && !voice_intent_contains(INTENT_PROMPT_TONE)) {
@@ -174,6 +199,7 @@ static bool tone_start(const tone_request_t *request)
         if (entered_prompt) {
             voice_player_prompt_tone_exit();
         }
+        tone_audio_release_if_idle();
         return false;
     }
 
@@ -458,6 +484,7 @@ static void voice_player_tone_event(app_player_t *player,
         }
     }
 
+    tone_audio_release_if_idle();
     tone_context_release();
 
     /* 消息订阅者可能再次提交 tone，必须在释放互斥锁后发布，避免重入死锁。 */
@@ -503,6 +530,7 @@ void voice_player_tone_stop(void)
     /* 先清理逻辑状态，再停止底层；稍后到达的 STOPPED 回调只会重复清理。 */
     tone_reset();
     app_player_stop(tone_player);
+    tone_audio_release_if_idle();
     tone_context_release();
 }
 

@@ -11,9 +11,6 @@
 #include "model_camera.h"
 #include "model_voice.h"
 #include "voice_msg.h"
-#ifdef CONFIG_LISA_CAMERA_CPDMA_TRANSFORM
-#include "sysheap.h"
-#endif
 #ifdef LISA_UI_PLATFORM_ARCS
 #include "app_player.h"
 #include "app_tone.h"
@@ -22,7 +19,13 @@
 #endif
 
 #define CAMERA_PREVIEW_COUNTDOWN_INTERVAL_MS 1000U
+#define CAMERA_PREVIEW_RESULT_TIMEOUT_MS 30000U
 #define CAMERA_PREVIEW_UPLOAD_TEXT_OFFSET_Y 6
+#ifdef CONFIG_CAMERA_PREVIEW_NATIVE_SIZE
+#define CAMERA_PREVIEW_INTERVAL_MS 30U
+#else
+#define CAMERA_PREVIEW_INTERVAL_MS 60U
+#endif
 
 static bool camera_preview_is_button_source(const model_camera_preview_t *preview)
 {
@@ -34,13 +37,55 @@ static bool camera_preview_is_voice_source(const model_camera_preview_t *preview
     return model_camera_preview_source_get(preview) == MODEL_CAMERA_PREVIEW_SOURCE_MCP;
 }
 
+static void camera_preview_result_timeout_stop(struct home_nav_scr_data *scr_data)
+{
+    if (scr_data && scr_data->photo_result_timeout_timer) {
+        lv_timer_del(scr_data->photo_result_timeout_timer);
+        scr_data->photo_result_timeout_timer = NULL;
+    }
+}
+
+static void camera_preview_result_timeout_cb(lv_timer_t *timer)
+{
+    struct home_nav_scr_data *scr_data = timer ? timer->user_data : NULL;
+
+    if (timer) {
+        lv_timer_del(timer);
+    }
+    if (!scr_data) {
+        return;
+    }
+    scr_data->photo_result_timeout_timer = NULL;
+
+    if (!scr_data->img_rec_in_progress && !scr_data->camera_preview_result_pending) {
+        return;
+    }
+
+    LISA_UI_LOGW("voice photo result TTS timeout after %u ms",
+                 CAMERA_PREVIEW_RESULT_TIMEOUT_MS);
+    lisa_ui_toast_show(_("recognition timeout"));
+    voice_msg_pub(VOICE_MSG_APP_CAMERA_PREVIEW_EXIT, NULL, 0);
+    home_reset(scr_data);
+}
+
+static void camera_preview_result_timeout_start(struct home_nav_scr_data *scr_data)
+{
+    if (!scr_data) {
+        return;
+    }
+    camera_preview_result_timeout_stop(scr_data);
+    scr_data->photo_result_timeout_timer =
+        lv_timer_create(camera_preview_result_timeout_cb,
+                        CAMERA_PREVIEW_RESULT_TIMEOUT_MS, scr_data);
+}
+
 static void camera_preview_update_hint(struct home_nav_scr_data *scr_data)
 {
     if (!scr_data || !scr_data->view) {
         return;
     }
 
-#ifdef CONFIG_BOARD_ARCS_MINI3
+#if defined(CONFIG_BOARD_ARCS_MINI) && !defined(CONFIG_BOARD_ARCS_MINI_DOLL_V2)
     lisa_ui_llm_primary_set_status_icons_visible(
         scr_data->view,
         !(model_camera_preview_is_active(&scr_data->camera_preview) ||
@@ -49,18 +94,9 @@ static void camera_preview_update_hint(struct home_nav_scr_data *scr_data)
 
     if (model_camera_preview_keep_preview_alive(&scr_data->camera_preview) &&
         camera_preview_is_button_source(&scr_data->camera_preview)) {
-#ifdef CONFIG_BOARD_ARCS_MINI3
-        lisa_ui_llm_primary_power_key_hint_show(scr_data->view);
-#endif
-        lisa_ui_llm_primary_finger_hint_show(scr_data->view, "单击：拍照识图\n长按：退出");
-#ifdef CONFIG_BOARD_ARCS_MINI3
-        lisa_ui_llm_primary_finger_hint_icon_hide(scr_data->view);
-#endif
+        lisa_ui_llm_primary_button_hint_show(scr_data->view, "单击：拍照识图\n长按：退出");
     } else {
-#ifdef CONFIG_BOARD_ARCS_MINI3
-        lisa_ui_llm_primary_power_key_hint_hide(scr_data->view);
-#endif
-        lisa_ui_llm_primary_finger_hint_hide(scr_data->view);
+        lisa_ui_llm_primary_button_hint_hide(scr_data->view);
     }
 }
 
@@ -213,11 +249,7 @@ void camera_preview_capture_timer_cb(lv_timer_t *timer)
             scr_data->cap_buf_size = 0;
         }
 
-#ifdef CONFIG_LISA_CAMERA_CPDMA_TRANSFORM
-        scr_data->cap_buf = psram_malloc_align(32, image_size);
-#else
         scr_data->cap_buf = lisa_ui_malloc(image_size);
-#endif
         if (!scr_data->cap_buf) {
             LISA_UI_LOGE("Failed to alloc capture buffer: %u", image_size);
             camera_preview_capture_timer_abort(scr_data, timer);
@@ -231,7 +263,7 @@ void camera_preview_capture_timer_cb(lv_timer_t *timer)
         return;
     }
 
-    ret = model_camera_capture(scr_data->cap_buf, image_size);
+    ret = model_camera_capture_preview(scr_data->cap_buf, image_size);
     if (ret != 0) {
         LISA_UI_LOGE("Camera capture failed: %d", ret);
         camera_preview_capture_timer_abort(scr_data, timer);
@@ -240,16 +272,26 @@ void camera_preview_capture_timer_cb(lv_timer_t *timer)
 
     /* capture 输出已是显示方向（service_camera 采集时同遍历旋转 90° CW） */
     scr_data->img.data = scr_data->cap_buf;
+#ifdef CONFIG_CAMERA_PREVIEW_NATIVE_SIZE
+    scr_data->img.data_size = image_size / 4;
+    scr_data->img.header.w = width / 2;
+    scr_data->img.header.h = height / 2;
+#else
     scr_data->img.data_size = image_size;
     scr_data->img.header.w = width;
     scr_data->img.header.h = height;
+#endif
 
     if (camera_preview_timer_should_stop(scr_data)) {
         lv_timer_pause(timer);
         return;
     }
 
+#ifdef CONFIG_CAMERA_PREVIEW_NATIVE_SIZE
+    lisa_ui_llm_primary_camera_preview_show(scr_data->view, &scr_data->img);
+#else
     lisa_ui_llm_primary_img_show(scr_data->view, &scr_data->img);
+#endif
 }
 
 void camera_preview_hide(struct home_nav_scr_data *scr_data)
@@ -263,15 +305,15 @@ void camera_preview_hide(struct home_nav_scr_data *scr_data)
     }
 
     camera_preview_stop_countdown_timer(scr_data);
+    camera_preview_result_timeout_stop(scr_data);
     model_camera_preview_reset(&scr_data->camera_preview);
     scr_data->camera_preview_result_pending = 0;
 
     lisa_ui_llm_primary_img_hide(scr_data->view);
-#ifdef CONFIG_BOARD_ARCS_MINI3
+#if defined(CONFIG_BOARD_ARCS_MINI) && !defined(CONFIG_BOARD_ARCS_MINI_DOLL_V2)
     lisa_ui_llm_primary_set_status_icons_visible(scr_data->view, true);
-    lisa_ui_llm_primary_power_key_hint_hide(scr_data->view);
 #endif
-    lisa_ui_llm_primary_finger_hint_hide(scr_data->view);
+    lisa_ui_llm_primary_button_hint_hide(scr_data->view);
     camera_preview_update_text_offset(scr_data);
     if (camera_preview_is_camera_work_type(scr_data->work_type)) {
         scr_data->work_type = WORK_TYPE_VOICE;
@@ -373,6 +415,21 @@ static void camera_preview_capture_now(struct home_nav_scr_data *scr_data)
         return;
     }
 
+#ifdef CONFIG_CAMERA_PREVIEW_NATIVE_SIZE
+    frame_ret = model_camera_capture(scr_data->cap_buf, image_size);
+    if (frame_ret != 0) {
+        LISA_UI_LOGE("Photo capture failed: %d", frame_ret);
+        lisa_ui_toast_show(_("recognition error"));
+        camera_preview_hide(scr_data);
+        return;
+    }
+    scr_data->img.data = scr_data->cap_buf;
+    scr_data->img.data_size = image_size;
+    scr_data->img.header.w = width;
+    scr_data->img.header.h = height;
+    lisa_ui_llm_primary_img_show(scr_data->view, &scr_data->img);
+#endif
+
     submit_kind = model_camera_preview_prepare_submit(&scr_data->camera_preview);
     if (submit_kind == MODEL_CAMERA_PREVIEW_SUBMIT_NONE) {
         camera_preview_hide(scr_data);
@@ -380,7 +437,7 @@ static void camera_preview_capture_now(struct home_nav_scr_data *scr_data)
     }
 
     /* 当前帧已经复制到 cap_buf，后续 JPEG 编码和上传不再需要 DVP 持续采集。
-     * 及时停流可归还双帧缓冲，避免上传等待期间持续丢预览帧。 */
+     * 停流避免上传期间持续采集和丢帧；双帧缓冲保留到 runtime 重新配置或释放。 */
     int camera_stop_ret = model_camera_stop();
     if (camera_stop_ret != 0) {
         LISA_UI_LOGW("Stop camera after photo capture failed: %d", camera_stop_ret);
@@ -395,7 +452,7 @@ static void camera_preview_capture_now(struct home_nav_scr_data *scr_data)
         scr_data->img_rec_is_button = 1;
         scr_data->img_rec_running = 0;
         scr_data->img_rec_triggered = 0;
-        lisa_ui_llm_primary_finger_hint_hide(scr_data->view);
+        lisa_ui_llm_primary_button_hint_hide(scr_data->view);
         standby_text_timer_update(scr_data);
 
         if (!model_voice_cloud_is_connected()) {
@@ -450,6 +507,7 @@ static void camera_preview_capture_now(struct home_nav_scr_data *scr_data)
     }
 
     LISA_UI_LOGI("voice photo recognition submitted, waiting for cloud response");
+    camera_preview_result_timeout_start(scr_data);
 }
 
 static void camera_preview_countdown_timer_cb(lv_timer_t *timer)
@@ -547,7 +605,8 @@ static void camera_preview_handle_start(void *arg, const model_camera_preview_re
                  model_camera_preview_countdown_remaining_get(&scr_data->camera_preview));
 
     if (scr_data->camera_capture_timer == NULL) {
-        scr_data->camera_capture_timer = lv_timer_create(camera_preview_capture_timer_cb, 60, scr_data);
+        scr_data->camera_capture_timer =
+            lv_timer_create(camera_preview_capture_timer_cb, CAMERA_PREVIEW_INTERVAL_MS, scr_data);
     } else {
         lv_timer_resume(scr_data->camera_capture_timer);
     }
@@ -634,6 +693,7 @@ static void camera_preview_handle_result_tts_ready(void *arg)
     }
 
     scr_data->img_rec_in_progress = 0;
+    camera_preview_result_timeout_stop(scr_data);
     LISA_UI_LOGI("voice photo: result TTS is ready");
     model_camera_preview_publish_state(&scr_data->camera_preview);
 }

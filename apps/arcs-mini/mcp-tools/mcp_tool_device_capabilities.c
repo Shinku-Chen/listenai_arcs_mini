@@ -9,6 +9,7 @@
 #include "lisa_display.h"
 #endif
 #include "mcp_miniapp_result.h"
+#include "service_camera.h"
 
 static cJSON *capabilities_list(const char *name)
 {
@@ -37,10 +38,14 @@ static cJSON *capabilities_call(const char *id, const char *name, cJSON *args)
     cJSON *firmware = cJSON_GetObjectItemCaseSensitive(root, "firmware_info");
     cJSON *hardware = cJSON_GetObjectItemCaseSensitive(root, "hardware");
     cJSON *display = cJSON_GetObjectItemCaseSensitive(hardware, "display");
+    cJSON *camera = cJSON_AddObjectToObject(hardware, "camera");
+    cJSON *storage_hw = cJSON_AddObjectToObject(hardware, "storage");
     if (!cJSON_AddStringToObject(firmware, "version", PROJECT_VERSION_STR)) {
         goto failed;
     }
-    if (!cJSON_AddBoolToObject(hardware, "network", true)) {
+    if (!camera || !storage_hw || !cJSON_AddBoolToObject(camera, "supported", MINIAPP_HAS_CAMERA) ||
+        !cJSON_AddBoolToObject(storage_hw, "tf_card", true) ||
+        !cJSON_AddBoolToObject(hardware, "network", true)) {
         goto failed;
     }
 #ifdef CONFIG_LISA_DISPLAY_DEVICE
@@ -83,6 +88,18 @@ static cJSON *capabilities_call(const char *id, const char *name, cJSON *args)
         goto failed;
     }
 #if MINIAPP_HAS_SCREEN
+    cJSON *display_caps = cJSON_AddObjectToObject(sdk, "display");
+    if (!display_caps || !cJSON_AddNumberToObject(display_caps, "status_bar_height_px", MINIAPP_STATUS_BAR_HEIGHT) ||
+        !cJSON_AddNumberToObject(display_caps, "window_width_px", MINIAPP_SCREEN_WIDTH) ||
+        !cJSON_AddNumberToObject(display_caps, "window_height_px", MINIAPP_SCREEN_HEIGHT - MINIAPP_STATUS_BAR_HEIGHT) ||
+        !cJSON_AddBoolToObject(display_caps, "fullscreen", true)) goto failed;
+    cJSON *screen = cJSON_AddObjectToObject(sdk, "screen");
+    if (!screen || !cJSON_AddNumberToObject(screen, "width", MINIAPP_SCREEN_WIDTH) ||
+        !cJSON_AddNumberToObject(screen, "height", MINIAPP_SCREEN_HEIGHT) ||
+        !cJSON_AddNumberToObject(screen, "status_bar_height", MINIAPP_STATUS_BAR_HEIGHT) ||
+        !cJSON_AddNumberToObject(screen, "window_width", MINIAPP_SCREEN_WIDTH) ||
+        !cJSON_AddNumberToObject(screen, "window_height",
+                                 MINIAPP_SCREEN_HEIGHT - MINIAPP_STATUS_BAR_HEIGHT)) goto failed;
     cJSON *graphics = cJSON_AddObjectToObject(sdk, "graphics");
     if (!graphics || !cJSON_AddNumberToObject(graphics, "max_shapes", MINIAPP_MAX_SHAPES) ||
         !cJSON_AddNumberToObject(graphics, "max_texts", MINIAPP_MAX_TEXTS) ||
@@ -117,6 +134,7 @@ static cJSON *capabilities_call(const char *id, const char *name, cJSON *args)
         goto failed;
     }
     if (!cJSON_AddNumberToObject(http, "max_pending", MINIAPP_HTTP_MAX_REQUESTS) ||
+        !cJSON_AddBoolToObject(http, "body_ref", true) ||
         !cJSON_AddNumberToObject(http, "max_url_bytes", MINIAPP_HTTP_MAX_URL_BYTES) ||
         !cJSON_AddNumberToObject(http, "max_headers", MINIAPP_HTTP_MAX_HEADERS) ||
         !cJSON_AddNumberToObject(http, "max_headers_bytes", MINIAPP_HTTP_MAX_HEADER_BYTES) ||
@@ -125,9 +143,46 @@ static cJSON *capabilities_call(const char *id, const char *name, cJSON *args)
         !cJSON_AddNumberToObject(http, "default_response_bytes", MINIAPP_HTTP_DEFAULT_RESPONSE_BYTES) ||
         !cJSON_AddNumberToObject(http, "max_timeout_ms", MINIAPP_HTTP_MAX_TIMEOUT_MS) ||
         !cJSON_AddNumberToObject(http, "default_timeout_ms", MINIAPP_HTTP_DEFAULT_TIMEOUT_MS) ||
+        !cJSON_AddBoolToObject(http, "stream_upload", true) ||
+        !cJSON_AddNumberToObject(http, "max_blob_body_bytes", MINIAPP_HTTP_MAX_BODY_BYTES) ||
+        !cJSON_AddNumberToObject(http, "max_stream_bytes", MINIAPP_HTTP_MAX_STREAM_BYTES) ||
+        !cJSON_AddNumberToObject(http, "max_chunk_bytes", MINIAPP_HTTP_MAX_CHUNK_BYTES) ||
+        !cJSON_AddNumberToObject(http, "max_queue_bytes", MINIAPP_HTTP_MAX_QUEUE_BYTES) ||
+        !cJSON_AddNumberToObject(http, "upload_idle_timeout_ms", MINIAPP_HTTP_UPLOAD_IDLE_TIMEOUT_MS) ||
         !cJSON_AddNumberToObject(tts, "text_max_bytes", MINIAPP_TTS_TEXT_MAX) ||
         !cJSON_AddNumberToObject(tts, "max_pending", MINIAPP_TTS_MAX_PENDING) ||
         !cJSON_AddNumberToObject(tts, "timeout_ms", MINIAPP_TTS_TIMEOUT_MS)) {
+        goto failed;
+    }
+    cJSON *asr = cJSON_AddObjectToObject(sdk, "asr");
+    cJSON *vision = cJSON_AddObjectToObject(sdk, "vision");
+    cJSON *imagegen = cJSON_AddObjectToObject(sdk, "imagegen");
+    if (!asr || !vision || !imagegen ||
+        !cJSON_AddNumberToObject(asr, "max_pending", 1) ||
+        !cJSON_AddBoolToObject(asr, "interim_results", true) ||
+        !cJSON_AddBoolToObject(asr, "vad", false) ||
+        !cJSON_AddStringToObject(asr, "encoding", "pcm_s16le") ||
+        !cJSON_AddNumberToObject(asr, "sample_rate", 16000) ||
+        !cJSON_AddNumberToObject(asr, "channels", 1) ||
+        !cJSON_AddNumberToObject(asr, "max_chunk_bytes", 4096) ||
+        !cJSON_AddNumberToObject(asr, "max_queue_bytes", 16384) ||
+        !cJSON_AddNumberToObject(asr, "timeout_ms", 60000) ||
+        !cJSON_AddNumberToObject(asr, "idle_timeout_ms", 30000) ||
+        !cJSON_AddNumberToObject(asr, "max_input_bytes", 1024 * 1024) ||
+        !cJSON_AddNumberToObject(asr, "max_text_bytes", 2048) ||
+        !cJSON_AddNumberToObject(vision, "max_pending", 1) ||
+        !cJSON_AddNumberToObject(vision, "prompt_max_bytes", 512) ||
+        !cJSON_AddNumberToObject(vision, "max_input_bytes", 512 * 1024) ||
+        !cJSON_AddNumberToObject(vision, "max_text_bytes", 2048) ||
+        !cJSON_AddNumberToObject(vision, "timeout_ms", 120000) ||
+        !cJSON_AddNumberToObject(imagegen, "max_pending", 1) ||
+        !cJSON_AddNumberToObject(imagegen, "prompt_max_bytes", 512) ||
+        !cJSON_AddNumberToObject(imagegen, "max_url_bytes", MINIAPP_HTTP_MAX_URL_BYTES) ||
+        !cJSON_AddNumberToObject(imagegen, "timeout_ms", 120000) ||
+        !cJSON_AddNumberToObject(imagegen, "url_min_validity_ms", 60000) ||
+        !cJSON_AddNumberToObject(sdk, "native_memory_max_bytes", MINIAPP_NATIVE_MEMORY_MAX_BYTES) ||
+        !cJSON_AddNumberToObject(sdk, "cloud_max_pending", 2) ||
+        !cJSON_AddStringToObject(sdk, "api6_contract_version", "6.0.0")) {
         goto failed;
     }
     cJSON *storage = cJSON_AddObjectToObject(sdk, "storage");
@@ -138,6 +193,53 @@ static cJSON *capabilities_call(const char *id, const char *name, cJSON *args)
         !cJSON_AddNumberToObject(storage, "write_interval_ms", MINIAPP_STORAGE_WRITE_INTERVAL_MS)) {
         goto failed;
     }
+#if MINIAPP_HAS_CAMERA
+    cJSON *blob = cJSON_AddObjectToObject(sdk, "blob");
+    cJSON *camera_sdk = cJSON_AddObjectToObject(sdk, "camera");
+    if (!blob || !camera_sdk ||
+        !cJSON_AddNumberToObject(blob, "max_live", 1) ||
+        !cJSON_AddNumberToObject(blob, "max_bytes", 512 * 1024) ||
+        !cJSON_AddNumberToObject(blob, "max_consumers", 1) ||
+        !cJSON_AddNumberToObject(camera_sdk, "max_pending", 1) ||
+        !cJSON_AddNumberToObject(camera_sdk, "min_countdown_seconds", MINIAPP_CAMERA_MIN_COUNTDOWN) ||
+        !cJSON_AddNumberToObject(camera_sdk, "max_countdown_seconds", MINIAPP_CAMERA_MAX_COUNTDOWN) ||
+        !cJSON_AddNumberToObject(camera_sdk, "timeout_ms", MINIAPP_CAMERA_TIMEOUT_MS)) {
+        goto failed;
+    }
+#endif
+    cJSON *record = cJSON_AddObjectToObject(sdk, "record");
+    if (!record || !cJSON_AddNumberToObject(record, "max_sessions", 1) ||
+        !cJSON_AddStringToObject(record, "encoding", "pcm_s16le") ||
+        !cJSON_AddNumberToObject(record, "sample_rate", 16000) ||
+        !cJSON_AddNumberToObject(record, "channels", 1) ||
+        !cJSON_AddBoolToObject(record, "noise_suppressed", true) ||
+        !cJSON_AddNumberToObject(record, "default_chunk_ms", 10) ||
+        !cJSON_AddNumberToObject(record, "max_duration_ms", 120000) ||
+        !cJSON_AddNumberToObject(record, "max_event_queue_bytes", 32 * 640 * 2) ||
+        !cJSON_AddItemToObject(record, "chunk_ms_values", cJSON_Parse("[10,20,40]"))) goto failed;
+    cJSON *image = cJSON_AddObjectToObject(sdk, "image");
+    if (!image || !cJSON_AddItemToObject(image, "formats", cJSON_Parse("[\"jpeg\"]")) ||
+        !cJSON_AddItemToObject(image, "sources", cJSON_Parse("[\"http\",\"https\",\"storage\",\"blob\"]")) ||
+        !cJSON_AddNumberToObject(image, "max_pending", 1) ||
+        !cJSON_AddNumberToObject(image, "max_live", 1) ||
+        !cJSON_AddNumberToObject(image, "max_per_frame", MINIAPP_MAX_IMAGES)) goto failed;
+    cJSON_AddBoolToObject(image, "storage_source", true);
+    cJSON_AddNumberToObject(image, "max_source_bytes", MINIAPP_IMAGE_MAX_SOURCE_BYTES);
+    cJSON_AddNumberToObject(image, "max_source_pixels", MINIAPP_IMAGE_MAX_SOURCE_PIXELS);
+    cJSON_AddNumberToObject(image, "max_url_bytes", MINIAPP_HTTP_MAX_URL_BYTES);
+    cJSON_AddNumberToObject(image, "timeout_ms", 15000);
+    cJSON_AddStringToObject(record, "format", "pcm_s16le");
+    cJSON *fs = cJSON_AddObjectToObject(sdk, "fs");
+    if (!fs || !cJSON_AddNumberToObject(fs, "max_pending", 4) ||
+        !cJSON_AddNumberToObject(fs, "max_open_files", 4) ||
+        !cJSON_AddNumberToObject(fs, "max_path_bytes", 256) ||
+        !cJSON_AddNumberToObject(fs, "max_entries_per_page", 64) ||
+        !cJSON_AddNumberToObject(fs, "default_entries_per_page", 64) ||
+        !cJSON_AddNumberToObject(fs, "max_chunk_bytes", 4096) ||
+        !cJSON_AddNumberToObject(fs, "max_queue_bytes", 16384) ||
+        !cJSON_AddNumberToObject(fs, "max_file_bytes", 512 * 1024) ||
+        !cJSON_AddNumberToObject(fs, "idle_timeout_ms", 30000) ||
+        !cJSON_AddNumberToObject(fs, "operation_timeout_ms", 15000)) goto failed;
 #endif
     char *text = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);

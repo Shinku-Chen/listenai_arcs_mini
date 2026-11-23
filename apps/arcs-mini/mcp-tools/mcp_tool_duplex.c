@@ -80,40 +80,72 @@ static cJSON *duplex_switch_list(const char *name)
     return tool;
 }
 
+static cJSON *duplex_switch_result(const char *name, const char *message, bool error)
+{
+    cJSON *result = mcp_tool_call_result_create(name);
+    cJSON *content = result ? cJSON_AddArrayToObject(result, "content") : NULL;
+    cJSON *item = cJSON_CreateObject();
+    if (!result || !content || !item) {
+        cJSON_Delete(item);
+        cJSON_Delete(result);
+        return NULL;
+    }
+    if (!cJSON_AddItemToArray(content, item)) {
+        cJSON_Delete(item);
+        cJSON_Delete(result);
+        return NULL;
+    }
+    if (!cJSON_AddStringToObject(item, "type", "text") ||
+        !cJSON_AddStringToObject(item, "text", message) ||
+        !cJSON_AddBoolToObject(result, "isError", error)) {
+        cJSON_Delete(result);
+        return NULL;
+    }
+    return result;
+}
+
+static bool duplex_mode_is_current(app_interaction_mode_t mode)
+{
+    const struct app_datas *data = get_app_datas();
+    model_voice_wakeup_mode_t wakeup_mode = app_interaction_mode_is_continuous(mode) ?
+        MODEL_VOICE_WAKEUP_MODE_VOICE_MULTI : MODEL_VOICE_WAKEUP_MODE_VOICE_SINGLE;
+    return data && data->int_mode == mode && app_interaction_mode_get_effective(data) == mode &&
+        (data->voice_work_mode & (VOICE_WORK_MODE_BUTTON_WAKEUP | VOICE_WORK_MODE_VOICE_WAKEUP)) ==
+            VOICE_WORK_MODE_VOICE_WAKEUP &&
+        model_voice_wakeup_mode_get() == wakeup_mode;
+}
+
 static cJSON *duplex_switch_call(const char *id, const char *name, cJSON *args)
 {
+    (void)id;
     app_interaction_mode_t interaction_mode = APP_INTERACTION_MODE_SINGLE;
     if (!interaction_mode_parse(args, &interaction_mode)) {
         LOGE("mode parameter not found or invalid");
-        return NULL;
+        return duplex_switch_result(name, "mode must be single, duplex or duplex_no_interrupt", true);
+    }
+
+    /* Connection initialization can resend the active mode after capture has
+     * started. Do not cancel that conversation for an idempotent request. */
+    if (duplex_mode_is_current(interaction_mode)) {
+        LOGI("interaction mode already active -> %d", interaction_mode);
+        char text[96];
+        snprintf(text, sizeof(text), "当前已是%s", interaction_mode_desc(interaction_mode));
+        return duplex_switch_result(name, text, false);
     }
 
     LOGI("switch interaction mode -> %d", interaction_mode);
 
     if (model_voice_interaction_mode_set((int)interaction_mode) != 0) {
         LOGE("model_voice_interaction_mode_set failed");
-        return NULL;
+        /* NULL denotes a pending asynchronous call. No callback is scheduled
+         * on this synchronous failure, so report it to the caller now. */
+        return duplex_switch_result(name, "Interaction mode is unavailable; current mode was preserved", true);
     }
 
     voice_msg_pub(VOICE_MSG_CLOUD_MCP_CHAT_EXIT, NULL, 0);
-    
-    cJSON *result = mcp_tool_call_result_create(name);
-    if (!result) {
-        return NULL;
-    }
-
     char text[96];
     snprintf(text, sizeof(text), "已切换到%s", interaction_mode_desc(interaction_mode));
-
-    cJSON *content_array = cJSON_CreateArray();
-    cJSON *content_item = cJSON_CreateObject();
-    cJSON_AddStringToObject(content_item, "type", "text");
-    cJSON_AddStringToObject(content_item, "text", text);
-    cJSON_AddItemToArray(content_array, content_item);
-    cJSON_AddItemToObject(result, "content", content_array);
-    cJSON_AddBoolToObject(result, "isError", false);
-
-    return result;
+    return duplex_switch_result(name, text, false);
 }
 
 MCP_TOOL_DEFINE(ls.built_in.switch_full_duplex_v2, duplex_switch_list, duplex_switch_call);

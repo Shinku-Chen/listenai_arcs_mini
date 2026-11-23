@@ -275,6 +275,7 @@ static lisa_camera_fb_t *lisa_camera_get_free_fb_from_isr_wrapper(void *ctx)
  * @brief 初始化帧缓冲区
  */
 static int lisa_camera_fb_reinit(camera_priv_t *priv);
+static void lisa_camera_fb_deinit(camera_priv_t *priv);
 
 static int lisa_camera_fb_init(camera_priv_t *priv, uint32_t frame_size)
 {
@@ -290,7 +291,7 @@ static int lisa_camera_fb_init(camera_priv_t *priv, uint32_t frame_size)
 
     if (!priv->queue_free || !priv->queue_filled) {
         LOGE("Failed to create frame queues");
-        return LISA_DEVICE_ERR_NO_MEM;
+        goto alloc_failed;
     }
 
     /* 分配帧缓冲区内存并初始化 */
@@ -304,7 +305,7 @@ static int lisa_camera_fb_init(camera_priv_t *priv, uint32_t frame_size)
             if (offset + frame_size > priv->config.mem_pool_size) {
                 LOGE("Frame buffer %d exceeds mem_pool size (offset=%lu, size=%lu, pool_size=%lu)",
                      i, offset, frame_size, priv->config.mem_pool_size);
-                return LISA_DEVICE_ERR_NO_MEM;
+                goto alloc_failed;
             }
 
             priv->fb_buf[i] = (uint8_t *)priv->config.mem_pool + offset;
@@ -314,14 +315,12 @@ static int lisa_camera_fb_init(camera_priv_t *priv, uint32_t frame_size)
             priv->fb_buf[i] = (uint8_t *)lisa_mem_align_alloc(32, frame_size);
             if (!priv->fb_buf[i]) {
                 LOGE("Failed to allocate frame buffer %d", i);
-                /* 释放已分配的内存 */
-                for (uint8_t j = 0; j < i; j++) {
-                    lisa_mem_free(priv->fb_buf[j]);
-                    priv->fb_buf[j] = NULL;
-                }
-                return LISA_DEVICE_ERR_NO_MEM;
+                goto alloc_failed;
             }
         }
+
+        /* Track partial allocation so a failed attach can be retried safely. */
+        priv->fb_count = i + 1;
 
         /* 初始化帧缓冲区结构 */
         priv->fb_list[i].buf = priv->fb_buf[i];
@@ -346,6 +345,10 @@ static int lisa_camera_fb_init(camera_priv_t *priv, uint32_t frame_size)
     }
 
     return LISA_DEVICE_OK;
+
+alloc_failed:
+    lisa_camera_fb_deinit(priv);
+    return LISA_DEVICE_ERR_NO_MEM;
 }
 
 static void lisa_camera_reset_frame_queues(camera_priv_t *priv)
@@ -375,6 +378,9 @@ static int lisa_camera_refresh_fb_metadata(camera_priv_t *priv, uint32_t frame_s
     }
 
     if (priv->fb_count == 0) {
+        if (priv->config.defer_fb_alloc) {
+            return LISA_DEVICE_OK;
+        }
         return lisa_camera_fb_init(priv, frame_size);
     }
 
@@ -560,6 +566,13 @@ static int lisa_camera_attach_bus_ops(lisa_device_t *dev, const lisa_camera_bus_
     }
 
     lisa_camera_bus_if_t *api = (lisa_camera_bus_if_t *)bus_dev->api;
+    if (priv->fb_count == 0) {
+        uint32_t bytes_per_pixel = priv->pixel_format == LISA_CAMERA_PIXFMT_GRAY ? 1U : 2U;
+        ret = lisa_camera_fb_init(priv, (uint32_t)priv->frame_width * priv->frame_height * bytes_per_pixel);
+        if (ret != LISA_DEVICE_OK) {
+            return ret;
+        }
+    }
     if (api->init) {
         ret = api->init(bus_dev, bus_config);
     }
@@ -886,20 +899,30 @@ static int lisa_camera_set_subsample_ops(lisa_device_t *dev, uint8_t row_ratio, 
         return LISA_DEVICE_ERR_NOT_READY;
     }
 
-    if (!priv->sensor.set_subsample) {
+    if (priv->is_started) {
+        return LISA_DEVICE_ERR_BUSY;
+    }
+    if (!priv->sensor.set_subsample || !priv->sensor.get_window) {
         return LISA_DEVICE_ERR_NOT_SUPPORT;
     }
 
     int ret = priv->sensor.set_subsample(&priv->sensor, row_ratio, col_ratio);
-    /* 跳采后传感器输出为 crop/ratio，同步缩小缓存的帧尺寸并按新尺寸重建帧
-     * 缓冲（帧缓冲在 setup 时已按全画幅分配，不重建会错配/浪费内存）。*/
+    /* Ratios are absolute sensor configuration, not reductions of the previous
+     * frame geometry. Deferred buffers will be allocated by attach_bus. */
     if (ret == LISA_DEVICE_OK) {
-        priv->frame_width /= col_ratio;
-        priv->frame_height /= row_ratio;
+        uint16_t width = 0, height = 0;
+        ret = priv->sensor.get_window(&priv->sensor, &width, &height);
+        if (ret != 0 || width == 0 || height == 0) {
+            return LISA_DEVICE_ERR_INVALID;
+        }
+        priv->frame_width = width;
+        priv->frame_height = height;
         lisa_camera_sync_active_sensor_cache(priv);
         LOGI("Subsample %ux%u: frame size -> %ux%u", col_ratio, row_ratio,
              priv->frame_width, priv->frame_height);
-        ret = lisa_camera_fb_reinit(priv);
+        if (priv->fb_count != 0) {
+            ret = lisa_camera_fb_reinit(priv);
+        }
     }
     return ret;
 }
@@ -1420,10 +1443,12 @@ static int lisa_camera_setup_ops(lisa_device_t *dev, const lisa_camera_config_t 
         frame_size = priv->frame_width * priv->frame_height;
     }
 
-    ret = lisa_camera_fb_init(priv, frame_size);
-    if (ret != LISA_DEVICE_OK) {
-        LOGE("Failed to init frame buffers");
-        return ret;
+    if (!priv->config.defer_fb_alloc) {
+        ret = lisa_camera_fb_init(priv, frame_size);
+        if (ret != LISA_DEVICE_OK) {
+            LOGE("Failed to init frame buffers");
+            return ret;
+        }
     }
 
     priv->is_initialized = true;
@@ -1448,6 +1473,11 @@ static int lisa_camera_start_ops(lisa_device_t *dev)
 
     if (!priv->is_initialized) {
         LOGE("Camera not initialized");
+        return LISA_DEVICE_ERR_NOT_READY;
+    }
+
+    if (priv->fb_count == 0) {
+        LOGE("Frame buffers not ready; attach camera bus first");
         return LISA_DEVICE_ERR_NOT_READY;
     }
 

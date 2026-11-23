@@ -57,6 +57,8 @@ int ota_manager_check_all(void);
 int ota_manager_check_after_power_connected(void);
 ota_state_e ota_manager_get_state(void);
 int ota_manager_get_state_snapshot(ota_state_t *state);
+/* UI 线程完成更新首屏刷新后通知，允许播报和 Flash 预擦除继续。 */
+void ota_manager_notify_ui_ready(void);
 int ota_manager_register_resources_updated_cb(ota_manager_resources_updated_cb_t cb, void *user_data);
 int ota_manager_app_update_input_ready(void);
 int ota_manager_confirm_app_update(void);

@@ -8,6 +8,7 @@
 #define APP_PLAYER_FOCUS_H
 
 #include "app_player.h"
+#include "listen_audiomgr.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -65,6 +66,8 @@ int app_player_focus_acquire(app_player_t *player);
  * @return 0 成功，负数失败
  */
 int app_player_focus_release(app_player_t *player, bool is_user_initiated);
+void app_player_focus_release_deferred(app_player_t *player, listen_audiomgr_notifications_t *notifications);
+void app_player_focus_dispatch(const listen_audiomgr_notifications_t *notifications);
 
 /**
  * @brief 注册焦点变化回调

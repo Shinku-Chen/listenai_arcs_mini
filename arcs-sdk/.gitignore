@@ -1,6 +1,5 @@
 guardian-out*/
 /build*/
-/system/uboot/
 listenai-tools/
 .vscode
 listenai-dev-tools

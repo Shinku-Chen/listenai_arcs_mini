@@ -3,7 +3,6 @@
 #include <string.h>
 #include "FreeRTOS.h"
 #include "task.h"
-#include "semphr.h"
 #include "alarm_ring.h"
 #include "voice_cloud.h"
 #include "voice_intent_mgr.h"
@@ -19,13 +18,13 @@ typedef enum {
 } audio_state_t;
 
 static TaskHandle_t s_task;
-static SemaphoreHandle_t s_operation;
 /* This token also lets app_player abort an obsolete URL while preparing it. */
 static volatile uint32_t s_generation = 1;
 static char s_url[MINIAPP_AUDIO_MAX_URL_BYTES + 1];
 static bool s_requested, s_paused, s_finished, s_prepared;
+static bool s_stop_pending;
 static audio_state_t s_state;
-/* Worker-owned, protected by s_operation during lifecycle cleanup. */
+/* Only the audio worker touches decoder lifecycle state. */
 static uint32_t s_playing_generation;
 static bool s_started;
 static TickType_t s_quiet_since;
@@ -73,7 +72,7 @@ void miniapp_audio_poll(void)
     }
 }
 
-/* Called only by the worker, with s_operation held. No Lua or player calls under
+/* Called only by the worker. No Lua or player calls under
  * the critical section: player callbacks may execute on a different task. */
 static void audio_step(void)
 {
@@ -81,17 +80,16 @@ static void audio_step(void)
     taskENTER_CRITICAL();
     uint32_t generation = s_generation;
     bool requested = s_requested, paused = s_paused, finished = s_finished;
+    bool stop_pending = s_stop_pending;
+    s_stop_pending = false;
     memcpy(url, s_url, sizeof(url));
     taskEXIT_CRITICAL();
 
-    if (s_playing_generation != generation) {
-        if (s_started) {
-            /* Natural completion has already released the decoder. Stopping
-             * it again reports a spurious core error during app exit. */
-            app_player_state_t state = app_player_get_state(music_player);
-            if (state != APP_PLAYER_STATE_IDLE && state != APP_PLAYER_STATE_STOPPED) {
-                (void)app_player_stop(music_player);
-            }
+    if (stop_pending || s_playing_generation != generation) {
+        if (s_started || stop_pending) {
+            /* Exit may already have returned MUSIC to the system. Only stop
+             * the cancelled request, with the check serialized against play. */
+            (void)app_player_stop_cancelled(music_player);
         }
         s_started = false;
         s_playing_generation = generation;
@@ -107,7 +105,7 @@ static void audio_step(void)
         s_quiet = false;
         if (s_started && (state == APP_PLAYER_STATE_PLAYING || state == APP_PLAYER_STATE_PREPARING ||
                           state == APP_PLAYER_STATE_PREPARED)) {
-            if (app_player_pause(music_player) != APP_PLAYER_OK) {
+            if (app_player_pause_request(music_player, &s_generation, generation) != APP_PLAYER_OK) {
                 taskENTER_CRITICAL();
                 if (generation == s_generation && s_requested && !s_finished) {
                     s_state = AUDIO_ERROR;
@@ -155,7 +153,7 @@ static void audio_step(void)
         taskEXIT_CRITICAL();
         result = app_player_play_ex(music_player, &options);
     } else if (state == APP_PLAYER_STATE_PAUSED || state == APP_PLAYER_STATE_PREPARED) {
-        result = app_player_resume(music_player);
+        result = app_player_resume_request(music_player, &s_generation, generation);
     }
     if (result != APP_PLAYER_OK) {
         taskENTER_CRITICAL();
@@ -172,10 +170,13 @@ static void audio_task(void *unused)
     (void)unused;
     for (;;) {
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
-        xSemaphoreTake(s_operation, portMAX_DELAY);
         audio_step();
-        xSemaphoreGive(s_operation);
     }
+}
+
+static bool audio_worker_start(void)
+{
+    return s_task || xTaskCreate(audio_task, "miniapp.audio", 2048, NULL, 4, &s_task) == pdPASS;
 }
 
 bool miniapp_audio_play(const char *url)
@@ -183,16 +184,8 @@ bool miniapp_audio_play(const char *url)
     if (!music_player || !url || strlen(url) > MINIAPP_AUDIO_MAX_URL_BYTES) {
         goto failed;
     }
-    if (!s_task) {
-        s_operation = xSemaphoreCreateMutex();
-        if (!s_operation) {
-            goto failed;
-        }
-        if (xTaskCreate(audio_task, "miniapp.audio", 2048, NULL, 4, &s_task) != pdPASS) {
-            vSemaphoreDelete(s_operation);
-            s_operation = NULL;
-            goto failed;
-        }
+    if (!audio_worker_start()) {
+        goto failed;
     }
     taskENTER_CRITICAL();
     if (++s_generation == 0) {
@@ -242,14 +235,18 @@ void miniapp_audio_stop(void)
 void miniapp_audio_release(void)
 {
     miniapp_audio_stop();
-    if (!s_task) {
+    if (!music_player) {
         return;
     }
-    /* Cancel without the worker lock to unblock an in-flight prepare. */
+    /* The worker owns no Lua/VM memory. Invalidate playback immediately and
+     * let it clean up the decoder, so app exit never waits for network I/O. */
     (void)app_player_cancel_pending(music_player);
-    xSemaphoreTake(s_operation, portMAX_DELAY);
-    audio_step();
-    xSemaphoreGive(s_operation);
+    taskENTER_CRITICAL();
+    s_stop_pending = true;
+    taskEXIT_CRITICAL();
+    if (audio_worker_start()) {
+        xTaskNotifyGive(s_task);
+    }
 }
 
 const char *miniapp_audio_state(void)

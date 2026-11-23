@@ -54,7 +54,10 @@ static const struct adb_service_handle *adb_service_handle_find(const uint8_t *n
 			continue;
 		}
 
-		if (strcmp((char *)name, (char *)adb_services_handle[i]->name) == 0) {
+		if (strcmp((char *)name, (char *)adb_services_handle[i]->name) == 0 ||
+			(strcmp((char *)adb_services_handle[i]->name, "shell") == 0 &&
+			 (strncmp((const char *)name, "shell,v2,", 9) == 0 ||
+			  strcmp((const char *)name, "exec") == 0))) {
 			return adb_services_handle[i];
 		}
 	}
@@ -109,6 +112,9 @@ uint32_t adb_service_open(const uint8_t *name, const uint8_t *args, uint32_t rem
 		adb_services[i].local_id = local_id_get();
 		adb_services[i].remote_id = remote_id;
 		adb_services[i].hd = service_hd;
+		adb_shell_set_v2(strncmp((const char *)name, "shell,v2,", 9) == 0 ||
+			strcmp((const char *)name, "exec") == 0);
+		adb_shell_set_exec(strcmp((const char *)name, "exec") == 0);
 
 		if (service_hd->open(&adb_services[i], args) != 0) {
 			ADB_LOGE("service handle open failed, name: %s\n", service_hd->name);

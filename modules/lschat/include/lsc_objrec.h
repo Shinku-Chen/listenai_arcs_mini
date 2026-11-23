@@ -96,6 +96,19 @@ int session_objrec_run(session_objrec_t s, const void *jpg_img, uint32_t size, s
 int session_objrec_run_async(session_objrec_t s, const void *jpg_img, uint32_t size, session_objrec_evt_cb_t cb,
 			     void *user);
 
+/**
+ * @brief 异步进行一次图像识别并指定提示词
+ * @param s 物体识别会话实例
+ * @param jpg_img JPG 图像地址
+ * @param size JPG 图像大小
+ * @param prompt 识图提示词，调用期间必须保持有效
+ * @param cb 事件回调地址
+ * @param user 回调用户数据
+ * @return int 0 表示成功，非 0 表示失败
+ */
+int session_objrec_run_async_with_prompt(session_objrec_t s, const void *jpg_img, uint32_t size,
+						 const char *prompt, session_objrec_evt_cb_t cb, void *user);
+
 int session_objrec_cancel(session_objrec_t s);
 
 #ifdef __cplusplus

@@ -78,9 +78,7 @@ struct lisa_ui_llm_primary {
     lv_obj_t *content_label;     /*!< 内容文本标签 */
     lv_obj_t *img;
     lv_obj_t *img_hint;
-    lv_obj_t *finger_hint_icon;
-    lv_obj_t *finger_hint_label;
-    lv_obj_t *power_key_hint;
+    lv_obj_t *button_hint;
 };
 
 /** LLM UI主要组件类型定义 */
@@ -338,17 +336,17 @@ static inline bool lisa_ui_llm_primary_is_valid(lv_obj_t *obj)
     return (obj != NULL) && LISA_UI_LLM_PRIMARY_CLASS_CHECK(obj);
 }
 void lisa_ui_llm_primary_img_show(lv_obj_t *obj, void *img);
+/* Apply the shared native camera frame placement (also used by miniapps). */
+void lisa_ui_llm_primary_camera_frame_align(lv_obj_t *obj);
+
+void lisa_ui_llm_primary_camera_preview_show(lv_obj_t *obj, void *img);
 void lisa_ui_llm_primary_query_img_show(lv_obj_t *obj, const void *img);
 void lisa_ui_llm_primary_img_hide(lv_obj_t *obj);
 bool lisa_ui_llm_primary_img_is_visible(lv_obj_t *obj);
 void lisa_ui_llm_primary_img_hint_show(lv_obj_t *obj, const char *text);
 void lisa_ui_llm_primary_img_hint_hide(lv_obj_t *obj);
-void lisa_ui_llm_primary_finger_hint_show(lv_obj_t *obj, const char *text);
-void lisa_ui_llm_primary_finger_hint_hide(lv_obj_t *obj);
-void lisa_ui_llm_primary_finger_hint_icon_hide(lv_obj_t *obj);
-lv_obj_t *lisa_ui_llm_primary_power_key_hint_create(lv_obj_t *parent);
-void lisa_ui_llm_primary_power_key_hint_show(lv_obj_t *obj);
-void lisa_ui_llm_primary_power_key_hint_hide(lv_obj_t *obj);
+void lisa_ui_llm_primary_button_hint_show(lv_obj_t *obj, const char *text);
+void lisa_ui_llm_primary_button_hint_hide(lv_obj_t *obj);
 
 #ifdef __cplusplus
 } /* extern "C" */

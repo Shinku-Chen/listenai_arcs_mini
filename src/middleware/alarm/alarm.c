@@ -266,7 +266,9 @@ static int ls_alarm_insert(struct ls_alarm *alarm)
 	          alarm->timestamp, (unsigned long long)alarm->cloud_id, alarm->text);
 	ls_alarm_print_timestamp(alarm->timestamp);
 
-	// 插入新闹钟
+	// 只有最早闹钟变化才需要重新装载定时器。批量加载时，定时器任务
+	// 尚未处理完上一条启动命令；重复提交会挤满 FreeRTOS 定时器队列。
+	struct ls_alarm *previous_head = g_alarm_head;
 	DL_INSERT_INORDER(g_alarm_head, alarm, ls_alarm_cmp);
 
 	// 创建定时器（基于当前时间）并打印剩余触发时间
@@ -278,7 +280,9 @@ static int ls_alarm_insert(struct ls_alarm *alarm)
 	node = ls_alarm_get();
 	if (node) {
 		uint64_t remain_s = (node->timestamp > current_timestamp) ? (node->timestamp - current_timestamp) : 0;
-		ls_alarm_timer_start(remain_s);
+		if (node != previous_head) {
+			ls_alarm_timer_start(remain_s);
+		}
 
 		long long hh = (long long)(remain_s / 3600);
 		long long mm = (long long)((remain_s % 3600) / 60);

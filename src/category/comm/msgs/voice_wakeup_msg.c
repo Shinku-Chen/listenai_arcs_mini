@@ -162,7 +162,11 @@ static bool voice_wakeup_tts_interrupt_needed(void)
         return false;
     }
 
-    state = app_player_get_state(tts_player);
+    if (app_player_try_get_state(tts_player, &state) != APP_PLAYER_OK) {
+        /* A queued/in-flight reply must still be cancelled, without blocking
+         * voice.ebus behind network preparation or a focus callback. */
+        return true;
+    }
     return state == APP_PLAYER_STATE_PREPARING ||
            state == APP_PLAYER_STATE_PREPARED ||
            state == APP_PLAYER_STATE_PLAYING ||
@@ -178,10 +182,11 @@ static void interrupt_photo_flow(const char *source)
 
     LOGI("interrupt photo flow by %s", source ? source : "unknown");
     if (voice_wakeup_tts_interrupt_needed()) {
-        state = app_player_get_state(tts_player);
-        position_valid = state == APP_PLAYER_STATE_PREPARING ||
-                         state == APP_PLAYER_STATE_PREPARED ||
-                         app_player_get_position(tts_player, &playback_position_ms) == APP_PLAYER_OK;
+        if (app_player_try_get_state(tts_player, &state) == APP_PLAYER_OK) {
+            position_valid = state == APP_PLAYER_STATE_PREPARING ||
+                             state == APP_PLAYER_STATE_PREPARED ||
+                             app_player_try_get_position(tts_player, &playback_position_ms) == APP_PLAYER_OK;
+        }
         voice_player_tts_stop_async();
         LOGI("interrupt active reply at %u ms, position_valid=%u",
              (unsigned)playback_position_ms, (unsigned)position_valid);

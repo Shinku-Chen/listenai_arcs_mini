@@ -32,6 +32,7 @@ int sys_network_request_mode(sys_network_mode_t mode, bool persist);
 int sys_network_connect_wifi(const char *ssid, const char *pwd, const char *bssid);
 int sys_network_toggle_mode(bool persist);
 void sys_network_report_probe_result(bool connected);
+void sys_network_report_cloud_result(bool connected);
 int sys_network_get_status(sys_network_status_t *status);
 bool sys_network_get_signal_quality(int *rssi, int *ber);
 

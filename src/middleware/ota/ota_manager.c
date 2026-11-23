@@ -36,6 +36,7 @@
 #define OTA_TONE_POLL_MS 20U
 #define OTA_TONE_START_TIMEOUT_MS 3000U
 #define OTA_TONE_FINISH_TIMEOUT_MS 15000U
+#define OTA_UI_READY_TIMEOUT_MS 3000U
 #define OTA_DOWNLOAD_RETRY_COUNT 3
 #define OTA_DOWNLOAD_RETRY_DELAY_BASE_MS 300U
 
@@ -67,6 +68,9 @@ static bool s_low_battery_skip_wait_power = false;
 static ota_manager_resources_updated_cb_t s_resources_updated_cb = NULL;
 static void *s_resources_updated_cb_user_data = NULL;
 static TickType_t s_ota_state_changed_tick = 0;
+#ifdef CONFIG_APPLICATION_UI
+static SemaphoreHandle_t s_update_ui_ready_sem = NULL;
+#endif
 
 static int ota_manager_ensure_app_decision_sem(void)
 {
@@ -366,6 +370,53 @@ static void ota_manager_notify_state(ota_state_e state)
 
 static TickType_t last_progress_update = 0;
 static TickType_t download_start_tick = 0;
+
+void ota_manager_notify_ui_ready(void)
+{
+#ifdef CONFIG_APPLICATION_UI
+    if (s_update_ui_ready_sem != NULL && s_ota_state.state == OTA_STATE_UPDATING) {
+        xSemaphoreGive(s_update_ui_ready_sem);
+    }
+#endif
+}
+
+static void ota_manager_begin_update(uint32_t total_size)
+{
+    s_ota_state.bytes_processed = 0;
+    s_ota_state.bytes_total = total_size;
+    s_ota_state.elapsed_ms = 0;
+
+#ifdef CONFIG_APPLICATION_UI
+    if (s_update_ui_ready_sem == NULL) {
+        s_update_ui_ready_sem = xSemaphoreCreateBinary();
+    }
+    if (s_update_ui_ready_sem != NULL) {
+        xSemaphoreTake(s_update_ui_ready_sem, 0);
+    }
+#endif
+
+    /* 先完成首屏刷新，再播报；预擦除会长时间关闭中断，不能与切屏重叠。 */
+    ota_manager_notify_state(OTA_STATE_UPDATING);
+#ifdef CONFIG_APPLICATION_UI
+    if (s_update_ui_ready_sem == NULL ||
+        xSemaphoreTake(s_update_ui_ready_sem, pdMS_TO_TICKS(OTA_UI_READY_TIMEOUT_MS)) != pdTRUE) {
+        LISA_LOGW(TAG, "OTA UI ready wait failed, continue update");
+    } else {
+        LISA_LOGI(TAG, "OTA UI ready before update tone and flash erase");
+    }
+#endif
+
+    if (s_ota_state.target == OTA_TARGET_APP) {
+        ota_manager_play_tone_sync(TONE_ID_87, 1);
+    } else if (s_ota_state.update_index == 1) {
+        ota_manager_play_app_success_tone_if_needed();
+        ota_manager_play_tone_sync(TONE_ID_89, 1);
+    }
+
+    download_start_tick = xTaskGetTickCount();
+    last_progress_update = download_start_tick;
+}
+
 static void ota_manager_notify_progress(uint32_t bytes_processed, uint32_t bytes_total)
 {
     s_ota_state.bytes_processed = bytes_processed;
@@ -642,11 +693,6 @@ static int _ota_manager_check_all(void)
         LISA_LOGI(TAG, "Resources to update: %u", total);
 
         // Phase 2: 逐个更新
-        if (total > 0) {
-            ota_manager_play_app_success_tone_if_needed();
-            ota_manager_play_tone_sync(TONE_ID_89, 1);
-        }
-
         if (wake_word_need_update) {
             index++;
             s_ota_state.update_index = index;
@@ -901,12 +947,7 @@ static int ota_manager_app_update(const ota_app_package_t *pkg)
     int ret;
     uint32_t total_size = (pkg != NULL) ? pkg->size : 0;
 
-    ota_manager_play_tone_sync(TONE_ID_87, 1);
-
-    s_ota_state.bytes_processed = 0;
-    s_ota_state.bytes_total = total_size;
-    download_start_tick = xTaskGetTickCount();
-    ota_manager_notify_state(OTA_STATE_UPDATING);
+    ota_manager_begin_update(total_size);
 
     LISA_LOGI(TAG, "Begin download app OTA from %s", pkg->url);
 
@@ -1003,10 +1044,7 @@ static int ota_manager_wake_word_update(void)
 {
     int ret;
 
-    s_ota_state.bytes_processed = 0;
-    s_ota_state.bytes_total = dev_conf.wakeup_word.resource.size;
-    download_start_tick = xTaskGetTickCount();
-    ota_manager_notify_state(OTA_STATE_UPDATING);
+    ota_manager_begin_update(dev_conf.wakeup_word.resource.size);
 
     // 停止算法
     app_wakeup_stop();
@@ -1086,10 +1124,7 @@ static int ota_manager_prompt_tone_update(void)
 {
     int ret;
 
-    s_ota_state.bytes_processed = 0;
-    s_ota_state.bytes_total = dev_conf.prompt_tone.size;
-    download_start_tick = xTaskGetTickCount();
-    ota_manager_notify_state(OTA_STATE_UPDATING);
+    ota_manager_begin_update(dev_conf.prompt_tone.size);
 
     LISA_LOGI(TAG, "Begin update prompt_tone.bin...");
 
@@ -1164,10 +1199,7 @@ static int ota_manager_emoji_update(void)
 {
     int ret;
 
-    s_ota_state.bytes_processed = 0;
-    s_ota_state.bytes_total = dev_conf.emoji.size;
-    download_start_tick = xTaskGetTickCount();
-    ota_manager_notify_state(OTA_STATE_UPDATING);
+    ota_manager_begin_update(dev_conf.emoji.size);
 
     LISA_LOGI(TAG, "Begin update emoji.bin...");
 

@@ -1,4 +1,5 @@
 #include "miniapp_lua_screen.h"
+#include "miniapp_ai.h"
 
 #if MINIAPP_HAS_SCREEN
 #include "lauxlib.h"
@@ -84,8 +85,23 @@ static int miniapp_lua_screen_begin(lua_State *L)
     scene->background = background;
     scene->shape_count = 0;
     scene->text_count = 0;
+    scene->image_count = 0;
     scene->ordered = ordered;
     return 0;
+}
+
+static int miniapp_lua_screen_set_fullscreen(lua_State *L)
+{
+    miniapp_scene_t *scene = miniapp_lua_scene(L);
+    if (!scene || scene->presented) {
+        lua_pushboolean(L, 0);
+        lua_newtable(L);
+        lua_pushliteral(L, "invalid_state"); lua_setfield(L, -2, "code");
+        lua_pushliteral(L, "fullscreen must be set before the first present"); lua_setfield(L, -2, "message");
+        return 2;
+    }
+    scene->fullscreen = lua_toboolean(L, 1);
+    return miniapp_runtime_set_fullscreen(L, scene->fullscreen);
 }
 
 static int miniapp_lua_screen_rect(lua_State *L)
@@ -181,15 +197,52 @@ static int miniapp_lua_screen_text(lua_State *L)
     return 0;
 }
 
+static int miniapp_lua_screen_image(lua_State *L)
+{
+    miniapp_scene_t *scene = miniapp_lua_scene(L);
+    if (scene->image_count >= MINIAPP_MAX_IMAGES) return luaL_error(L, "screen image limit is %d", MINIAPP_MAX_IMAGES);
+    miniapp_image_t *item = &scene->images[scene->image_count];
+    memset(item, 0, sizeof(*item));
+    lua_Integer image_id = luaL_checkinteger(L, 1);
+    if (image_id <= 0 || image_id > INT32_MAX) return luaL_error(L, "invalid ImageId");
+    item->image_id = (uint32_t)image_id;
+    if (!miniapp_ai_image_valid(L, item->image_id)) return luaL_error(L, "invalid ImageId");
+    item->x = (int16_t)miniapp_integer(L, 2, 0, MINIAPP_SCREEN_WIDTH - 1);
+    item->y = (int16_t)miniapp_integer(L, 3, 0, MINIAPP_SCREEN_HEIGHT - 1);
+    item->w = (int16_t)miniapp_integer(L, 4, 1, MINIAPP_SCREEN_WIDTH);
+    item->h = (int16_t)miniapp_integer(L, 5, 1, MINIAPP_SCREEN_HEIGHT);
+    int status_bar_height = (!scene->fullscreen && miniapp_ui_status_bar_enabled())
+                                ? MINIAPP_STATUS_BAR_HEIGHT
+                                : 0;
+    if (item->x + item->w > MINIAPP_SCREEN_WIDTH || item->y + item->h >
+        MINIAPP_SCREEN_HEIGHT - status_bar_height)
+        return luaL_error(L, "invalid image rectangle");
+    item->fit = 0;
+    if (!lua_isnoneornil(L, 6)) {
+        luaL_checktype(L, 6, LUA_TTABLE); lua_getfield(L, 6, "fit");
+        if (!lua_isnil(L, -1)) {
+            const char *fit = luaL_checkstring(L, -1);
+            if (strcmp(fit, "fit") != 0 && strcmp(fit, "crop") != 0) { lua_pop(L, 1); return luaL_error(L, "invalid fit"); }
+            item->fit = (uint8_t)(strcmp(fit, "crop") == 0);
+        }
+        lua_pop(L, 1);
+    }
+    item->order = scene->shape_count + scene->text_count + scene->image_count;
+    scene->image_count++;
+    return 0;
+}
+
 void miniapp_lua_screen_register(lua_State *L, miniapp_scene_t *scene)
 {
     static const luaL_Reg functions[] = {
         {"begin", miniapp_lua_screen_begin},
+        {"set_fullscreen", miniapp_lua_screen_set_fullscreen},
         {"rect", miniapp_lua_screen_rect},
         {"text", miniapp_lua_screen_text},
         {"circle", miniapp_lua_screen_circle},
         {"line", miniapp_lua_screen_line},
         {"arc", miniapp_lua_screen_arc},
+        {"image", miniapp_lua_screen_image},
         {NULL, NULL},
     };
     lua_getglobal(L, "screen");

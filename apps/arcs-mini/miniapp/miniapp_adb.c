@@ -1,4 +1,5 @@
 #include "miniapp.h"
+#include "miniapp_store.h"
 #include "adb.h"
 #include "adb_services.h"
 #include "FreeRTOS.h"
@@ -150,6 +151,14 @@ static void finish_upload(miniapp_adb_t *ctx)
         return;
     }
     ctx->source[ctx->package.size] = '\0';
+    uint8_t target_api = 0;
+    char error[128] = {0};
+    if (miniapp_source_resolve_api(ctx->source, &target_api,
+                                   error, sizeof(error)) != 0) {
+        fail(ctx, error);
+        return;
+    }
+    ctx->package.api_version = target_api;
     ctx->installing = true;
     taskENTER_CRITICAL();
     ++ctx->refs;
@@ -158,20 +167,22 @@ static void finish_upload(miniapp_adb_t *ctx)
         .name = "miniapp.adb", .stack_size = INSTALL_STACK_BYTES, .priority = 4,
     };
     if (!lisa_thread_create(&attr, install_task, ctx)) {
+        /* Keep the installer reference until fail() has finished using ctx.
+         * The sync close callback may race this path; while installing stays
+         * true it will not release the upload buffers a second time. */
+        fail(ctx, "not enough memory for installer");
         ctx->installing = false;
         context_unref(ctx);
-        fail(ctx, "not enough memory for installer");
     }
 }
 
 /* The ADB ready callback paces one DATA packet per host acknowledgement.
  * All download state belongs to the receive task; no worker or full-file
- * copy is needed. Keep a snapshot until CLSE, including during replacement. */
+ * copy is needed. Read the installed Flash record directly. */
 static void download_next(miniapp_adb_t *ctx)
 {
     uint8_t *packet = ctx->download_packet;
-    size_t size;
-    const char *data = miniapp_source_data(ctx->snapshot, &size);
+    size_t size = miniapp_source_size(ctx->snapshot);
     size_t count = size - ctx->read_offset;
     if (count > 1024 - 8) {
         count = 1024 - 8;
@@ -181,8 +192,10 @@ static void download_next(miniapp_adb_t *ctx)
     }
     write_u32(packet, count ? SYNC_DATA : SYNC_DONE);
     write_u32(packet + 4, count);
-    if (count) {
-        memcpy(packet + 8, data + ctx->read_offset, count);
+    if (miniapp_source_read(ctx->snapshot, ctx->read_offset, packet + 8, count) != 0) {
+        ctx->waiting_ack = false;
+        fail(ctx, "stored miniapp changed or Flash read failed; retry pull");
+        return;
     }
     ctx->read_offset += count;
     ctx->waiting_ack = count != 0;
@@ -215,8 +228,7 @@ static void path_received(miniapp_adb_t *ctx)
                 ctx->snapshot = miniapp_source_acquire();
             }
             if (ctx->snapshot) {
-                size_t size;
-                (void)miniapp_source_data(ctx->snapshot, &size);
+                size_t size = miniapp_source_size(ctx->snapshot);
                 write_u32(stat + 4, 0100444);
                 write_u32(stat + 8, size);
             }
@@ -234,7 +246,7 @@ static void path_received(miniapp_adb_t *ctx)
             ctx->snapshot = miniapp_source_acquire();
         }
         if (!ctx->snapshot) {
-            fail(ctx, "no miniapp is running");
+            fail(ctx, "no stored miniapp is available");
             return;
         }
         ctx->download_packet = lisa_mem_alloc(1024);

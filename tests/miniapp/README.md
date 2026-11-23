@@ -16,6 +16,9 @@
 | [08 在线音频](08-online-audio.lua) | 5 | `audio.*` | MP3/HLS 直播、暂停恢复及语音抢占 |
 | [09 多声部合成](09-synth.lua) | 5 | `synth.*` | 四声部音乐循环、暂停恢复及抢占后的续播 |
 | [10 语音倒计时](10-voice-actions.lua) | 5 | `get_state`、`get_actions`、`on_action` | 查询状态、设置时长、暂停及继续 |
+| [11 状态栏](11-status-bar.lua) | 6 | `app.window_*`、`screen.hide_status_bar` | 默认状态栏、窗口尺寸和全屏切换 |
+| [13 相机 Blob](13-camera-blob.lua) | 6 | `camera.capture`、`blob.*` | 拍照、Blob 查询与释放 |
+| [14 Blob 识图](14-vision-blob.lua) | 6 | `camera.capture`、`blob.*`、`vision.describe` | 拍照、云端识图与结果回调 |
 
 面向带屏幕和功能键的设备，屏幕至少 200×200。完整接口见 [小应用文档](../../docs/miniapp.md)。
 
@@ -73,6 +76,21 @@ adb push tests/miniapp/04-status-led.lua /miniapp/
 
 观察实体灯：慢闪亮 500 / 灭 500 ms，快闪亮 100 / 灭 900 ms。
 退出或切换应用后，应结束小应用灯效。
+
+### 11 状态栏（API 6）
+
+```sh
+adb push tests/miniapp/11-status-bar.lua /miniapp/
+```
+
+API 6 小应用默认显示顶部状态栏，`app.window.width/height`（旧的 `app.window_width/window_height`
+等价）为状态栏以下的可用区域，`app.screen.*` 为物理屏幕，`app.status_bar.height` 为可见状态栏高度。
+单击后调用 `screen.hide_status_bar()`，状态栏高度应变为 0，窗口高度应恢复为完整屏幕高度。
+云端安装、本地上传和 Flash 恢复均从 Lua 首行 `-- @lua_api N` 推导目标版本，
+未声明按兼容版本 5 处理；`-- @lua_api N` 是唯一支持的源码版本声明格式。
+API 6 脚本必须在第一行声明 `-- @lua_api 6`，修改声明后须重新计算安装参数中的 `size` 和 `hash`。
+API 6 新增模块按目标版本和硬件能力注册：`fs`、`camera`、`blob`、`image`、`asr`、`vision`、
+`imagegen`、`record` 缺少门槛时为 `nil`；已注册模块的运行时故障通过统一错误结果报告。
 
 ---
 
@@ -144,3 +162,24 @@ adb push tests/miniapp/10-voice-actions.lua /miniapp/
 默认 25 分钟且暂停，单击开始/暂停。云端支持小应用操作时，可唤醒后设置专注时间、
 继续倒计时、暂停倒计时或查询剩余时间，确认屏幕和回答一致。
 设置时长后重置并暂停，允许 1–180 分钟。
+
+### 拍照识图（API 6）
+
+```sh
+adb push tests/miniapp/14-vision-blob.lua /miniapp/
+```
+
+短按功能键拍照，照片编码为 JPEG 后交给 `vision.describe` 云端识图，结果显示在屏幕上；
+再次短按可重新拍照，长按 3 秒退出。
+
+- 识别期间只显示「识别中」文字，识别结束或超时后才解码照片显示：同一个 Blob 同时挂
+  `vision.describe` 和 `image.load` 时运行时会卡住，不要照抄旧写法。
+- 应用侧自带超时（拍照 15 秒、识图 20 秒），云端不回调时不会一直停在「识别中」。
+- 云端识图正常时约 1–3 秒返回；`403` 映射为 `quota_exceeded`，其余异常映射为
+  `service_error` / `network_error`。
+
+识图走小应用 AI 接口 `POST /v1/miniapp/image2text`（OpenAI 风格 chat body，图片以
+base64 data URL 内联），请求头需要 `Authorization: Bearer <设备 JWT>` 以及
+`x-product-id` / `x-device-id`；额度记在设备自己名下，`403 OUT_OF_LIMIT` 表示额度用尽。
+旧的 `/v1/dispatch` objrec 会话不再用于识图——该路径在云端只回 `started`，随后既无
+结果也不报错，会让小应用永久停在「识别中」（2026-11 前固件的现象）。

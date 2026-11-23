@@ -6,6 +6,8 @@
 
 int service_camera_init(void);
 int service_camera_capture(uint8_t *buffer, uint32_t buffer_len);
+/* Half-size preview in the same orientation; photos keep the full output size. */
+int service_camera_capture_preview(uint8_t *buffer, uint32_t buffer_len);
 int service_camera_stop(void);
 int service_camera_suspend(void);
 int service_camera_resume(void);

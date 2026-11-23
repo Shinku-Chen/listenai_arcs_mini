@@ -18,10 +18,32 @@ ARCS-MINI 语音助手固件，基于 LISTENAI ARCS SoC（RISC-V 双核 AP/CP �
 5. 如果 skill 缺失或与当前仓库实际情况冲突，先说明原因，再按本文件和本地代码上下文继续处理。
 
 ## 可用 Skills
+
+以下列表以本仓库 `.agents/skills/` 当前实际存在的 skill 为准；处理对应任务时先读取相应目录下的 `SKILL.md`。
+
 | Skill | 触发场景 | 说明 |
 | --- | --- | --- |
+| `build` | 编译、构建、重新构建 ARCS 语音助手工程 | 按 app、板型和构建目录执行构建并检查产物 |
+| `coding` | 新增或修改应用逻辑、PDK 公共源码、ebus 消息、AT 命令、中间件、Kconfig/CMake | 遵循 ARCS/PDK 编码约定，并优先在 Lisem 模拟器验证后再实机烧录 |
+| `commit` | 提交、commit、整理提交记录 | 按项目规范确定暂存范围、提交信息、submodule 顺序和推送顺序 |
 | `device` | 引脚、pinmux、PWM/GPIO/I2C/SPI/UART、屏幕、panel、硬件选型、adb shell、设备配置、绑定云端应用 | 处理设备侧硬件适配、运行时配置和云端应用写入 |
+| `flash` | 烧录、刷机、下载固件到设备 | 选择 ADB 或串口烧录；烧录前关闭并回读云端应用 OTA，完成后检查并汇报结果 |
+| `local-memory` | 记住到本地、保存/查看/删除项目本地记忆 | 管理项目级本地记忆内容 |
 | `mcp` | MCP 工具、tools/list、tools/call、工具描述、参数 schema、工具调用处理 | 新增工具强制使用无前缀普通名称；维护既有工具时保持原工具名不变 |
+| `review` | 审查、review、代码检查 | 对 ARCS 工程代码进行专业审查，按主分支和项目约定检查问题 |
+| `run-log` | 日志、log、运行输出、设备启动或运行问题 | 获取设备日志并分析启动、运行、崩溃和功能相关异常 |
+
+### 安装 Lisem skill
+
+`lisem` 是由官方 GitHub 仓库 `LISTENAI/Lisem` 提供的外部 skill，提供模拟器安装、设备操作、板型配置和固件回归指导。使用模拟器前先检查当前 coding agent 是否已安装该 skill；缺失时，按官方 `docs/agents.md` 的“安装 Lisem skill”指引，在支持 Skills CLI 的环境执行：
+
+```bash
+npx skills add LISTENAI/Lisem
+```
+
+其它客户端按其支持的 skill 安装方式添加官方仓库中的 `skills/lisem`。安装完成后，确认当前 agent 能发现并读取 `lisem` skill，再按其指引操作。
+
+skill 本身不会安装 Lisem 程序，也不会代替 MCP 服务配置。本项目的模拟器程序优先通过下文的 `arcs-sdk/env.sh` / `arcs-sdk/env.ps1` 从指定国内 URL 安装；需要 MCP 时，按官方 `docs/agents.md` 配置客户端。只使用 CLI 的 agent 也可以按 skill 指引工作。
 
 ## 关键路径
 
@@ -29,10 +51,12 @@ ARCS-MINI 语音助手固件，基于 LISTENAI ARCS SoC（RISC-V 双核 AP/CP �
 - `apps/arcs-mini`: CP 固件，主要业务逻辑
 - `arcs-sdk/`: SDK 子模块，包含 HAL、驱动、组件和第三方库
 - `arcs-sdk/boards/arcs_mini`: ARCS-MINI 默认板型配置
-- `arcs-sdk/boards/arcs_mini_doll_v2`: ARCS-MINI doll_v2 板型配置
+- `boards/arcs_mini_doll_v2`: 项目级 ARCS-MINI doll_v2 板型配置
+- `arcs-sdk/boards/arcs_mini3`: ARCS-MINI3 板型配置
 - `res/arcs-mini`: ARCS-MINI 相关静态资源（如提示音、唤醒词等），以及串口开发烧录专用的 `boot-dev-autostart.bin`
+- `res/arcs-mini3`: ARCS-MINI3 独立静态资源、分区表和烧录 Boot/AP 镜像
 
-如无特别说明，默认构建 `apps/arcs-mini` 应用，使用 `arcs_mini` 板型。doll_v2 版型需明确指定 `-DBOARD=arcs_mini_doll_v2`。
+如无特别说明，默认构建 `apps/arcs-mini` 应用，使用 `arcs_mini` 板型。Mini3 需明确指定 `-DBOARD=arcs_mini3` 并使用 `res/arcs-mini3`；doll_v2 版型需明确指定 `-DBOARD=arcs_mini_doll_v2`。
 
 **主分支**: `arcs-mini/main`（非 `main`）。PR、审查、diff 基准均以此分支为准。
 
@@ -42,37 +66,45 @@ ARCS-MINI 语音助手固件，基于 LISTENAI ARCS SoC（RISC-V 双核 AP/CP �
 
 ## 环境搭建
 
-按平台选择下面任一方式即可。脚本检测到工具链就绪后会设置 `ARCS_BASE` / `NUCLEI_TOOLCHAIN_PATH` / `LISTENAI_TOOLS_PATH` / `PATH`，并顺手检查子模块和串口权限。
+按平台选择下面的安装方式。Linux / Windows 使用 SDK 环境脚本安装编译工具链和 Lisem；macOS ARM64 按下文分两步安装 Lisem 和编译工具链。Lisem 1.4.2 从指定的国内 OSS URL 下载完整应用包并校验 SHA-256；模拟器安装无需访问 GitHub，也不依赖 Python 安装器。下载包支持 Windows x86_64、Linux x86_64 和 macOS ARM64。脚本设置 `ARCS_BASE` / `NUCLEI_TOOLCHAIN_PATH` / `LISTENAI_TOOLS_PATH` / `LISEM_PATH` / `PATH`，安装失败会报告错误。
+
+Lisem 安装在开发工具根目录的 `lisem/` 下，与脚本安装的 `gcc/`、`listenai-tools/` 同级；默认根目录为 `~/.listenai`（Windows 为 `$env:USERPROFILE\.listenai`），支持通过 `LISTENAI_HOME` 指定目录，`env.sh` 也兼容现有工具链目录和 `listenai-dev-tools/`。无参数执行会尝试补装缺失工具，已有可用 Lisem 时跳过下载；`setup` 会重装工具链及指定版本的模拟器，`check` / `info` 不下载。macOS 编译工具链使用下文的 Homebrew 安装方式。后续升级需同步更新 `arcs-sdk/env.sh` / `arcs-sdk/env.ps1` 中的版本、下载包和 SHA-256。更新前先停止使用该安装目录的模拟器实例和 worker；替换安装时会保留旧 Lisem 目录备份。
 
 ### Linux（含 WSL2）
 
 在仓库根目录 `source` 一次：
 
 ```bash
-source ./arcs-sdk/env.sh           # 检测 + 按需安装 + 设置环境
+source ./arcs-sdk/env.sh           # 检测 + 按需安装工具链和 Lisem + 设置环境
 source ./arcs-sdk/env.sh check     # 单独跑一次完整环境体检
-source ./arcs-sdk/env.sh setup     # 强制重装工具链
-source ./arcs-sdk/env.sh info      # 打印当前 SDK / 工具链版本和路径
+source ./arcs-sdk/env.sh setup     # 强制重装工具链和 Lisem
+source ./arcs-sdk/env.sh info      # 打印当前 SDK / 工具链和 Lisem 路径
 ```
 
-> **必须用 `source`**，直接 `./arcs-sdk/env.sh` 执行会立即退出。脚本会自动判断 `~/.listenai` 或仓库内 `listenai-dev-tools/` 是否已有工具链，避免重复下载。
+> **必须用 `source`**，直接执行 `./arcs-sdk/env.sh` 会立即退出。SDK 环境脚本独立完成工具链和模拟器安装，已有工具时避免重复下载。
 
 ### Windows（PowerShell）
 
 ```powershell
-.\arcs-sdk\env.ps1               # 检测 + 按需安装 + 设置环境
+.\arcs-sdk\env.ps1               # 检测 + 按需安装工具链和 Lisem + 设置环境
 .\arcs-sdk\env.ps1 check         # 单独跑一次完整环境体检
-.\arcs-sdk\env.ps1 setup         # 强制重装工具链
+.\arcs-sdk\env.ps1 setup         # 强制重装工具链和 Lisem
+.\arcs-sdk\env.ps1 info          # 打印当前 SDK / 工具链和 Lisem 路径
 ```
 
 ### macOS
 
-`env.sh` 不会自动为 macOS 编译 GCC 工具链，所以分两步：
+macOS ARM64 按实测分两步安装，在仓库根目录执行（需已安装 Homebrew）：
 
 ```bash
-# 用 Homebrew 装 GCC 工具链
+# 第一步：通过 SDK 环境脚本安装 Lisem 模拟器并设置环境
+source ./arcs-sdk/env.sh
+
+# 第二步：通过 Homebrew 安装编译工具链
 brew install listenai/tap/arcs-toolchain
 ```
+
+macOS ARM64 实测中，首次 `source` 已成功安装 Lisem 1.4.2，但 GCC / listenai-tools 自动安装失败并报告未就绪；遇到该情况，继续执行第二步，通过 Homebrew 安装编译工具链。Homebrew 安装后的环境配置以其输出提示为准。
 
 ### 其它平台（跨平台 CI、FreeBSD 等）
 
@@ -88,7 +120,9 @@ docker run --rm --init -w $(pwd) -v $(pwd):$(pwd) --platform linux/amd64 \
 
 `build.sh`（Linux / macOS / WSL）和 `build.ps1`（Windows 原生 PowerShell）参数一一对应，按平台选一个即可。命令都在**仓库根目录**执行。
 
-**arcs-mini（默认版型）**
+构建前先按 `.agents/skills/build/SKILL.md` 检查 `adb devices -l` 的板型信息：用户明确指定板型时以用户要求为准，否则优先采用唯一在线设备可确认的板型；ADB 不可用或无法识别时，说明原因并默认使用 `arcs_mini`。多设备时先明确目标；切换板型使用独立构建目录，避免复用其它板型的构建缓存。
+
+**arcs-mini（`arcs_mini` 默认板型）**
 
 ```bash
 ./build.sh -S ./apps/arcs-mini -DBOARD=arcs_mini
@@ -98,7 +132,7 @@ docker run --rm --init -w $(pwd) -v $(pwd):$(pwd) --platform linux/amd64 \
 .\build.ps1 -S .\apps\arcs-mini -DBOARD=arcs_mini
 ```
 
-**arcs-mini doll_v2 版型**
+**arcs-mini（`arcs_mini_doll_v2` 板型）**
 
 ```bash
 ./build.sh -S ./apps/arcs-mini -B build-doll_v2 -DBOARD=arcs_mini_doll_v2
@@ -106,6 +140,18 @@ docker run --rm --init -w $(pwd) -v $(pwd):$(pwd) --platform linux/amd64 \
 
 ```powershell
 .\build.ps1 -S .\apps\arcs-mini -B build-doll_v2 -DBOARD=arcs_mini_doll_v2
+```
+
+**arcs-mini（`arcs_mini3` / Mini3 板型）**
+
+Mini3 使用独立的 `arcs_mini3` board、`res/arcs-mini3` 资源目录和构建目录；不要复用 Mini 的构建目录或资源镜像。
+
+```bash
+./build.sh -S ./apps/arcs-mini -B build-mini3 -DBOARD=arcs_mini3
+```
+
+```powershell
+.\build.ps1 -S .\apps\arcs-mini -B build-mini3 -DBOARD=arcs_mini3
 ```
 
 **AP 核构建命令**
@@ -118,6 +164,42 @@ docker run --rm --init -w $(pwd) -v $(pwd):$(pwd) --platform linux/amd64 \
 .\build.ps1 -S .\apps\remote-ap -B build-remote-ap -DCONFIG_FILES=arcs_mini.conf -DBOARD=arcs_mini
 ```
 
+**Boot 构建命令**
+
+Boot 源码位于 `arcs-sdk/system/uboot`，公开源码发布只保留 `apps/arcs-mini`；构建 Boot 时直接使用 SDK 内的板型配置文件。Mini 和 Mini3 必须使用独立构建目录，避免复用错误的 Kconfig 缓存。
+
+```bash
+./build.sh -C -S ./arcs-sdk/system/uboot -B build-boot-mini \
+  -DCONFIG_FILES=arcs_mini.conf -DBOARD=arcs_mini -r
+```
+
+```powershell
+.\build.ps1 -C -S .\arcs-sdk\system\uboot -B build-boot-mini `
+  '-DCONFIG_FILES=arcs_mini.conf' -DBOARD=arcs_mini -r
+```
+
+```bash
+./build.sh -C -S ./arcs-sdk/system/uboot -B build-boot-mini3 \
+  -DCONFIG_FILES=arcs_mini3.conf -DBOARD=arcs_mini3 -r
+```
+
+```powershell
+.\build.ps1 -C -S .\arcs-sdk\system\uboot -B build-boot-mini3 `
+  '-DCONFIG_FILES=arcs_mini3.conf' -DBOARD=arcs_mini3 -r
+```
+
+两个构建目录都会生成 `boot.bin`。烧录时，Mini 使用 `res/arcs-mini/boot.bin`，Mini3 使用 `res/arcs-mini3/boot.bin`；Boot、应用和分区表必须来自同一板型。
+
+Mini3 AP 核使用对应的配置文件和板型：
+
+```bash
+./build.sh -S ./apps/remote-ap -B build-remote-ap-mini3 -DCONFIG_FILES=arcs_mini3.conf -DBOARD=arcs_mini3
+```
+
+```powershell
+.\build.ps1 -S .\apps\remote-ap -B build-remote-ap-mini3 -DCONFIG_FILES=arcs_mini3.conf -DBOARD=arcs_mini3
+```
+
 **其它平台**（跨平台 CI、FreeBSD 等）用 Docker 镜像直接跑：
 
 ```bash
@@ -127,9 +209,37 @@ docker run --rm --init -w $(pwd) -v $(pwd):$(pwd) --platform linux/amd64 ghcr.io
 
 ## 烧录
 
+### 先用模拟器验证
+
+鼓励 coding agent 在构建成功后先用 Lisem 验证目标功能，再进行实机烧录。模拟器使用连字符板型 ID，SDK 的 CMake `BOARD` 使用下划线，两者对应如下：
+
+| Lisem 板型 ID | SDK `BOARD` | SDK 板型目录 |
+| --- | --- | --- |
+| `arcs-mini` | `arcs_mini` | `arcs-sdk/boards/arcs_mini` |
+| `arcs-mini3` | `arcs_mini3` | `arcs-sdk/boards/arcs_mini3` |
+| `arcs-evb` | `arcs_evb` | `arcs-sdk/boards/arcs_evb` |
+| `venusa-rd-evb` | `venusa_rd_evb` | `arcs-sdk/boards/venusa_rd_evb` |
+
+以当前安装版本的 `lisem --json board-models --schema` 或 MCP `lisem_catalog` 返回的板型定义为准，同时核对固件的芯片、Flash 布局和外设接线。`arcs-mini-bt16` 是 16 MB Flash 布局变体，不能仅凭名称替换普通 Mini；项目级 `boards/arcs_mini_doll_v2` 等定制板型没有可直接等同的内置模拟器板型，需按实际接线配置并校验自定义板型。
+
+先按上文“安装 Lisem skill”确认 skill 可用，再使用它完成实例创建、固件导入、启动和交互；先查看当前 CLI `--help` 或 MCP schema。使用本次构建生成的 LPK 和独立测试实例/设备库，按实际日志、画面或输出判断功能是否可用。现有自动回归入口见 `tests/lisem/README.md`，回归运行时以 `tests/lisem/release.lock.json` 为准，与环境脚本安装的 Lisem 版本独立维护。模拟器缺少所需外设或能力时记录验证范围和限制，再在实机补验。
+
+### 开发烧录前关闭云端应用 OTA
+
+在目标设备进入 recovery 或串口烧录模式前，先通过设备 shell 执行并回读：
+
+```text
+kv set int user.disable_app_update 1
+kv get int user.disable_app_update
+```
+
+确认值为 `1` 后再烧录，防止云端应用 OTA 覆盖刚开发的固件；ADB 示例为 `adb -s <serial> shell "kv set int user.disable_app_update 1"`，再用同一设备回读。完整流程及无可用 shell 时的恢复处理见 `.agents/skills/flash/SKILL.md`。烧录完成后必须告知开发者：已设置 `user.disable_app_update=1`，云端应用 OTA 保持关闭；需要恢复时执行 `kv set int user.disable_app_update 0` 并回读确认，不要擅自重新开启。
+
 ### 首选：ADB 烧录
 
-使用仓库根目录的 `adb_download.sh` / `adb_download.ps1`，按改动范围选模式（脚本会按 `res/arcs-mini/partition_table.json` 自动派发到各分区）：
+使用仓库根目录的 `adb_download.sh` / `adb_download.ps1`，按目标板型和改动范围选模式。历史上只有 `arcs_mini` 时可以直接使用默认的 `res/arcs-mini`，无需额外区分板型；加入 Mini3 后，必须按目标设备选择匹配的资源目录和分区表。脚本会校验正常 ADB 设备的板型，避免把 Mini 与 Mini3 资源混烧：
+
+脚本会自动完成板型校验，但不会替你自动选择资源目录：`-S res/arcs-mini` 仍表示 Mini，`-S res/arcs-mini3` 表示 Mini3。资源目录与设备板型不匹配时，脚本会在进入 recovery 前直接停止。
 
 ```bash
 # 推荐：只烧 CP app 固件（agent 开发通常只改 CP 代码，默认走这条）
@@ -146,13 +256,29 @@ bash adb_download.sh -S res/arcs-mini boot
 .\adb_download.ps1 -S res\arcs-mini boot     # 整包：含 boot
 ```
 
+Mini3 使用 `res/arcs-mini3`，并通过 `-B build-mini3` 选择前面构建的 CP 固件；只指定 `-S` 不会改变默认构建目录：
+
+```bash
+bash adb_download.sh -S res/arcs-mini3 -B build-mini3 app
+bash adb_download.sh -S res/arcs-mini3 -B build-mini3
+bash adb_download.sh -S res/arcs-mini3 -B build-mini3 boot
+```
+
+```powershell
+.\adb_download.ps1 -S res\arcs-mini3 -B build-mini3 app
+.\adb_download.ps1 -S res\arcs-mini3 -B build-mini3
+.\adb_download.ps1 -S res\arcs-mini3 -B build-mini3 boot
+```
+
 完整工作流（多设备选择、recovery 等待、超时变量、常见错误恢复）见 `.agents/skills/flash/SKILL.md`。
 
 ### 降级：cskburn 串口烧录
 
 仅在设备无法进入 ADB（救砖、boot 损坏、首次上电）时使用 `cskburn`。优先使用系统全局的 `cskburn`，没有就用仓库内 `tools/cskburn/`。详细命令、波特率、多分区烧录等说明保持与原版一致。
 
-> **串口烧录强制闭环**：只要使用 `cskburn` 串口烧录，无论只烧 CP、单个资源分区还是整包，开发阶段都必须确保 `res/arcs-mini/boot-dev-autostart.bin` 最后被写入 `0x0`，使设备复位后直接进入业务。如果整包烧录会覆盖 `0x0`，须在整包烧录后再单独烧录开发 Boot。完成开发和功能检查后，先在开发 Boot 下抓取并分析日志；确认日志无异常后，必须将 `res/arcs-mini/boot.bin` 烧回 `0x0`，最后通知用户长按开机并验证目标功能。
+> **串口烧录强制闭环**：只要使用 `cskburn` 串口烧录，无论只烧 CP、单个资源分区还是整包，开发阶段都必须确保对应板型资源目录中的 `boot-dev-autostart.bin` 最后被写入 `0x0`，使设备复位后直接进入业务。Mini 使用 `res/arcs-mini`，Mini3 使用 `res/arcs-mini3`，开发 Boot、常规 Boot、AP 和分区表必须与目标板型匹配。如果整包烧录会覆盖 `0x0`，须在整包烧录后再单独烧录开发 Boot。完成开发和功能检查后，先在开发 Boot 下抓取并分析日志；确认日志无异常后，必须将对应板型的 `boot.bin` 烧回 `0x0`，最后通知用户长按开机并验证目标功能。
+
+以下串口命令以 `arcs_mini` 和 `build/` 为例；Mini3 须使用 `res/arcs-mini3` 和 `build-mini3/`，分区地址以所选资源目录的 `partition_table.json` 为准。
 
 ```bash
 # 串口更新 CP app 时，必须同时写入开发 Boot

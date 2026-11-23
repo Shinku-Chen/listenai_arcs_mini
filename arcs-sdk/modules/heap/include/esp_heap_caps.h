@@ -145,6 +145,14 @@ void *heap_caps_realloc( void *ptr, size_t size, uint32_t caps);
 void *heap_caps_aligned_alloc(size_t alignment, size_t size, uint32_t caps);
 
 /**
+ * @brief Try an aligned allocation without invoking the allocation-failure hook.
+ *
+ * Alignment must be a nonzero power of two. Returns NULL for invalid arguments
+ * or insufficient memory. Release successful allocations with heap_caps_free().
+ */
+void *heap_caps_aligned_alloc_try(size_t alignment, size_t size, uint32_t caps);
+
+/**
  * @brief Used to deallocate memory previously allocated with heap_caps_aligned_alloc
  *
  * @param ptr Pointer to the memory allocated

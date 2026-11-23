@@ -1,3 +1,4 @@
+if(NOT CONFIG_BOARD_ARCS_MINI OR CONFIG_UI_GALLERY)
 target_sources(
     ${LISA_UI_LIB_NAME}
     PRIVATE
@@ -6,6 +7,8 @@ target_sources(
     setting_wakeup_view.c
     setting_clock_view.c
 )
+
+endif()
 
 target_include_directories(
     ${LISA_UI_LIB_NAME}

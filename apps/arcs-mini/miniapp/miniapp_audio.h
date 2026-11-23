@@ -12,7 +12,7 @@ void miniapp_audio_pause(bool paused);
 void miniapp_audio_stop(void);
 /* Called by the Lua task even while the audio worker is preparing a URL. */
 void miniapp_audio_poll(void);
-/* Drain playback before leaving/replacing the VM and returning MUSIC to the system. */
+/* Cancel VM playback immediately; decoder cleanup runs on the audio worker. */
 void miniapp_audio_release(void);
 const char *miniapp_audio_state(void);
 /* Consume tagged MUSIC events, including late events from a retired instance. */

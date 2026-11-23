@@ -91,7 +91,7 @@ static void adb_connect(void)
                                           "ro.product.name=" CONFIG_BOARD_NAME ";"
                                           "ro.product.model=" CONFIG_BOARD_NAME ";"
                                           "ro.product.device=" CONFIG_BOARD_NAME ";"
-                                          "features=cmd,shell_v1";
+                                          "features=cmd,shell_v1,shell_v2";
     struct message msg = {0};
 
     msg.command = A_CNXN;

@@ -54,11 +54,11 @@ static void session_evt_cb_handle_default(session_objrec_t s, int evt, void *dat
 	}
 }
 
-static int obj_rec_run_with_base64(session_t *s, uint8_t *base64_pic, uint32_t size)
+static int obj_rec_run_with_base64(session_t *s, uint8_t *base64_pic, uint32_t size, const char *prompt)
 {
 	int err;
 
-	if (base64_pic == NULL || size == 0) {
+	if (base64_pic == NULL || size == 0 || prompt == NULL || prompt[0] == '\0') {
 		return LSC_INVALID_PARAM;
 	}
 
@@ -68,8 +68,7 @@ static int obj_rec_run_with_base64(session_t *s, uint8_t *base64_pic, uint32_t s
 		return err;
 	}
 
-	const uint8_t prompt[] = "这个图片里面有什么东西";
-	err = session_send_bin(s, prompt, sizeof(prompt));
+	err = session_send_bin(s, (const uint8_t *)prompt, strlen(prompt) + 1);
 	if (err) {
 		LISA_NLOGE("aiui_picture_send_text failed, err:%d", err);
 		return err;
@@ -173,8 +172,8 @@ err_exit:
 	return NULL;
 }
 
-int session_objrec_run_async(session_objrec_t s, const void *jpg_img, uint32_t size, session_objrec_evt_cb_t cb,
-			     void *user)
+int session_objrec_run_async_with_prompt(session_objrec_t s, const void *jpg_img, uint32_t size,
+						 const char *prompt, session_objrec_evt_cb_t cb, void *user)
 {
 	int err;
 	struct session_objrec *objrec = s;
@@ -183,7 +182,7 @@ int session_objrec_run_async(session_objrec_t s, const void *jpg_img, uint32_t s
 		return LSC_INVALID_PARAM;
 	}
 
-	if (jpg_img == NULL || size == 0 || cb == NULL) {
+	if (jpg_img == NULL || size == 0 || prompt == NULL || prompt[0] == '\0' || cb == NULL) {
 		return LSC_INVALID_PARAM;
 	}
 
@@ -201,7 +200,7 @@ int session_objrec_run_async(session_objrec_t s, const void *jpg_img, uint32_t s
 		return LSC_NO_MEM;
 	}
 
-	err = obj_rec_run_with_base64(objrec->ss, buf, strlen(buf));
+	err = obj_rec_run_with_base64(objrec->ss, buf, strlen(buf), prompt);
 	lisa_mem_free(buf);
 	if (err) {
 		return err;
@@ -210,6 +209,12 @@ int session_objrec_run_async(session_objrec_t s, const void *jpg_img, uint32_t s
 	objrec->active = true;
 
 	return 0;
+}
+
+int session_objrec_run_async(session_objrec_t s, const void *jpg_img, uint32_t size, session_objrec_evt_cb_t cb,
+			     void *user)
+{
+	return session_objrec_run_async_with_prompt(s, jpg_img, size, "这个图片里面有什么东西", cb, user);
 }
 
 int session_objrec_cancel(session_objrec_t s)

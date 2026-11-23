@@ -51,15 +51,19 @@ int lisa_ui_app_init(void)
     lisa_ui_model_init();
     
     /* 初始化闹钟导航处理器 */
+#ifndef CONFIG_BOARD_ARCS_MINI
     alarm_navigation_init();
+#endif
 
     lisa_ui_nav_scr_add(&home_nav_scr);
     lisa_ui_nav_scr_add(&info_nav_scr);
+#ifndef CONFIG_BOARD_ARCS_MINI
     lisa_ui_nav_scr_add(&setting_nav_scr);
     lisa_ui_nav_scr_add(&setting_common_nav_scr);
     lisa_ui_nav_scr_add(&setting_wifi_nav_scr);
     lisa_ui_nav_scr_add(&setting_wakeup_nav_scr);
     lisa_ui_nav_scr_add(&setting_clock_nav_scr);
+#endif
     lisa_ui_nav_scr_add(&alarm_success_nav_scr);
     lisa_ui_nav_scr_add(&alarm_ring_nav_scr);
     lisa_ui_nav_scr_add(&quota_qrcode_nav_scr);

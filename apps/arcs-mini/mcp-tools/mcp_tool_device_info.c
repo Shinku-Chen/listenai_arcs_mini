@@ -14,6 +14,12 @@
 #define TAG "mcp_device_info"
 #define DEVICE_STANDBY_TOTAL_MINUTES (6 * 60)
 
+#if defined(CONFIG_BOARD_ARCS_MINI3)
+#define DEVICE_INFO_BOARD_TYPE "Arcs-Mini 3"
+#else
+#define DEVICE_INFO_BOARD_TYPE "Arcs-Mini 2"
+#endif
+
 static int device_info_get_standby_minutes(uint8_t battery_level)
 {
     return (battery_level * DEVICE_STANDBY_TOTAL_MINUTES) / 100;
@@ -78,7 +84,7 @@ static cJSON *device_info_list(const char *name)
     cJSON_AddStringToObject(
         fields_property,
         "description",
-        "需要查询的信息字段列表。可包含 'volume'（音量）, 'brightness'（亮度）, 'version'（版本号）, 'battery'（电量）, 'standby_time'（待机时间）中的一个或多个。查询电量或待机时间时会同时返回两者。");
+        "需要查询的信息字段列表。可包含 'volume'（音量）, 'brightness'（亮度）, 'version'（版本号）, 'battery'（电量）, 'standby_time'（待机时间）, 'board_type'（设备型号）中的一个或多个。查询电量或待机时间时会同时返回两者。");
 
     cJSON_AddStringToObject(items, "type", "string");
     cJSON_AddItemToArray(enum_array, cJSON_CreateString("volume"));
@@ -86,6 +92,7 @@ static cJSON *device_info_list(const char *name)
     cJSON_AddItemToArray(enum_array, cJSON_CreateString("version"));
     cJSON_AddItemToArray(enum_array, cJSON_CreateString("battery"));
     cJSON_AddItemToArray(enum_array, cJSON_CreateString("standby_time"));
+    cJSON_AddItemToArray(enum_array, cJSON_CreateString("board_type"));
     cJSON_AddItemToObject(items, "enum", enum_array);
     cJSON_AddItemToObject(fields_property, "items", items);
 
@@ -107,6 +114,7 @@ static cJSON *device_info_call(const char *id, const char *name, cJSON *args)
     bool need_version = false;
     bool need_battery = false;
     bool need_standby_time = false;
+    bool need_board_type = false;
 
     cJSON *field = NULL;
     cJSON_ArrayForEach(field, fields_json)
@@ -125,6 +133,8 @@ static cJSON *device_info_call(const char *id, const char *name, cJSON *args)
             need_battery = true;
         } else if (strcmp(field->valuestring, "standby_time") == 0) {
             need_standby_time = true;
+        } else if (strcmp(field->valuestring, "board_type") == 0) {
+            need_board_type = true;
         } else {
             char error_text[128];
             snprintf(error_text, sizeof(error_text), "fields 包含不支持的字段: %s", field->valuestring);
@@ -132,7 +142,8 @@ static cJSON *device_info_call(const char *id, const char *name, cJSON *args)
         }
     }
 
-    if (!need_volume && !need_brightness && !need_version && !need_battery && !need_standby_time) {
+    if (!need_volume && !need_brightness && !need_version && !need_battery && !need_standby_time &&
+        !need_board_type) {
         return device_info_result_text(name, "fields 不能为空。", true);
     }
 
@@ -149,6 +160,9 @@ static cJSON *device_info_call(const char *id, const char *name, cJSON *args)
     }
     if (need_version) {
         cJSON_AddStringToObject(payload, "version", PROJECT_VERSION_STR);
+    }
+    if (need_board_type) {
+        cJSON_AddStringToObject(payload, "board_type", DEVICE_INFO_BOARD_TYPE);
     }
     if (need_battery || need_standby_time) {
         voice_msg_battery_info_t battery_info;

@@ -49,8 +49,9 @@ int model_common_brightness_set(uint8_t brightness);
 int model_common_brightness_set_temp(uint8_t brightness);
 
 /**
- * @brief Enable or disable panel blanking without changing stored brightness
- * @param blanked true to turn the panel display off, false to turn it on
+ * @brief Blank the panel and turn off its backlight without changing stored brightness
+ * @param blanked true to blank, false to enable the panel; reapply the desired
+ *        brightness after unblanking with model_common_brightness_set_temp()
  * @return 0 when the request is queued
  */
 int model_common_display_set_blanked(bool blanked);

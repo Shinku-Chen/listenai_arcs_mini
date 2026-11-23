@@ -138,6 +138,21 @@ static void arcs_reset_attached_panel(lisa_display_panel_t *panel)
     panel->priv_data = NULL;
 }
 
+/* Select the driver before creating any optional software rotation resources. */
+static int arcs_init_panel(const lisa_display_panel_driver_t *driver,
+                           lisa_display_panel_t *panel, uint8_t display_inst)
+{
+    int ret = driver->init ? driver->init(panel) : LISA_DEVICE_OK;
+#ifdef CONFIG_LISA_DISPLAY_SOFTWARE_ROTATE
+    if (ret == LISA_DEVICE_OK) {
+        ret = panel_rotate_init(panel, display_inst);
+    }
+#else
+    (void)display_inst;
+#endif
+    return ret;
+}
+
 static int arcs_attach_bus(const lisa_device_t *dev, const lisa_display_config_t *config)
 {
     int ret;
@@ -338,7 +353,7 @@ static int arcs_attach_bus(const lisa_device_t *dev, const lisa_display_config_t
         return ret;
     }
 
-    if (driver->init) {
+    {
 #ifdef CONFIG_LISA_DISPLAY_COMPOSITE
         if (config->rst_gpio) {
             lisa_gpio_write_pin(config->rst_gpio, config->rst_pin, LISA_GPIO_HIGH);
@@ -350,14 +365,14 @@ static int arcs_attach_bus(const lisa_device_t *dev, const lisa_display_config_t
         }
 
         FOR_EACH_DISPLAY(priv, {
-            ret = driver->init(panel);
+            ret = arcs_init_panel(driver, panel, priv->display_inst);
             if (ret != LISA_DEVICE_OK) {
                 lisa_mem_free(panel);
                 return ret;
             }
         });
 #else
-        ret = driver->init(panel);
+        ret = arcs_init_panel(driver, panel, priv->display_inst);
         if (ret != LISA_DEVICE_OK) {
             if (priv->te_sync_sem) {
                 lisa_semaphore_delete(priv->te_sync_sem);
@@ -519,6 +534,12 @@ static int arcs_set_orientation(lisa_device_t *dev, lisa_display_orientation_t o
         return LISA_DEVICE_ERR_NOT_SUPPORT;
     }
 
+#ifndef CONFIG_LISA_DISPLAY_SOFTWARE_ROTATE
+    if (!driver->hardware_rotation && orientation != LISA_DISPLAY_ORIENTATION_0) {
+        return LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+#endif
+
     DEVICE_LOCK(priv);
     int ret = driver->set_orientation(priv->panel, orientation);
     DEVICE_UNLOCK(priv);
@@ -660,13 +681,6 @@ static int lisa_display_init_by_idx(lisa_display_priv_t *priv, uint8_t inst_id)
         return ret;
     }
 
-    ret = panel_rotate_init(priv->panel);
-    if (ret != LISA_DEVICE_OK) {
-        LISA_LOGE(LOG_TAG, "Failed to initialize rotate context for display%d", inst_id);
-        lisa_display_cleanup_instance(priv);
-        return ret;
-    }
-
     return LISA_DEVICE_OK;
 }
 
@@ -700,8 +714,9 @@ static int lisa_display_init_1(void)
  *   3) lisa_display_cleanup_instance 释放 _init 阶段分配的 panel 结构与设备级 mutex；
  *   4) memset 整个 priv，回到 _init 之前的零初值。
  *
- * 注意：panel_rotate_init 使用按实例的全局 rotate 单例（g_rotate_ctx[]，含 rotate_mutex /
- * cpdma_done_sem），其自身带 initialized 幂等保护、跨 destroy/reinit 保留，本 deinit 不销毁。
+ * 注意：软件旋转启用时，attach 阶段的 panel_rotate_init 使用全局 rotate 单例
+ * （g_rotate_ctx[]，含 rotate_mutex / cpdma_done_sem），带 initialized 幂等保护，
+ * 跨 destroy/reinit 保留，本 deinit 不销毁。
  * 约定：调用方需保证此时无并发业务在使用本设备。
  */
 static int lisa_display_deinit_instance(lisa_display_priv_t *priv)

@@ -71,6 +71,7 @@ struct service_camera_rsp {
     struct voice_invoke_rsp base;
     uint8_t *cap_buf;
     uint32_t buf_len;
+    bool preview;
 };
 
 static void bn_camera_capture(void *data, uint32_t data_len, struct voice_invoke_rsp *rsp)
@@ -83,12 +84,20 @@ static void bn_camera_capture(void *data, uint32_t data_len, struct voice_invoke
         return;
     }
 
-    int ret = service_camera_capture(camera_rsp->cap_buf, camera_rsp->buf_len);
+    int ret;
+#ifdef CONFIG_CAMERA_PREVIEW_NATIVE_SIZE
+    if (camera_rsp->preview) {
+        ret = service_camera_capture_preview(camera_rsp->cap_buf, camera_rsp->buf_len);
+    } else
+#endif
+    {
+        ret = service_camera_capture(camera_rsp->cap_buf, camera_rsp->buf_len);
+    }
     camera_rsp->base.err = ret;
 }
 #endif
 
-int model_camera_capture(uint8_t *in, uint32_t len)
+static int model_camera_capture_scaled(uint8_t *in, uint32_t len, bool preview)
 {
 #ifdef LISA_UI_PLATFORM_ARCS
     if (!model_camera_ctx.inited) {
@@ -107,6 +116,7 @@ int model_camera_capture(uint8_t *in, uint32_t len)
         },
         .cap_buf = in,
         .buf_len = len,
+        .preview = preview,
     };
 
     int r = voice_invoke_sync_ex(bn_camera_capture, NULL, 0, (struct voice_invoke_rsp *)&rsp, sizeof(rsp), 1000);
@@ -127,6 +137,16 @@ int model_camera_capture(uint8_t *in, uint32_t len)
 
     model_camera_ctx.running = 1;
     return 0;
+}
+
+int model_camera_capture(uint8_t *in, uint32_t len)
+{
+    return model_camera_capture_scaled(in, len, false);
+}
+
+int model_camera_capture_preview(uint8_t *in, uint32_t len)
+{
+    return model_camera_capture_scaled(in, len, true);
 }
 
 #ifdef LISA_UI_PLATFORM_ARCS

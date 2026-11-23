@@ -4,11 +4,6 @@ target_sources(
     home_presenter.c
     home_camera_preview_presenter.c
     info_presenter.c
-    setting_presenter.c
-    setting_common_presenter.c
-    setting_wifi_presenter.c
-    setting_wakeup_presenter.c
-    setting_clock_presenter.c
     alarm_success_presenter.c
     alarm_ring_presenter.c
     quota_qrcode_presenter.c
@@ -30,3 +25,12 @@ target_include_directories(
     ../views/setting
     ../models
 )
+
+if(NOT CONFIG_BOARD_ARCS_MINI)
+    target_sources(${LISA_UI_LIB_NAME} PRIVATE
+        setting_presenter.c
+        setting_common_presenter.c
+        setting_wifi_presenter.c
+        setting_wakeup_presenter.c
+        setting_clock_presenter.c)
+endif()

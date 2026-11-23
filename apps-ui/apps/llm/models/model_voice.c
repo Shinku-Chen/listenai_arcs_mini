@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <string.h>
+#include <errno.h>
 
 #include "lisa_ui_invoke.h"
 #include "lisa_ui_log.h"
@@ -25,6 +26,7 @@
 #include "voice_cloud.h"
 #include "lisa_kv.h"
 #include "kv.h"
+#include "esp_heap_caps.h"
 #if CONFIG_OTA
 #include "kv_sys.h"
 #endif
@@ -1484,6 +1486,9 @@ struct voice_img_upload_msg {
     uint32_t upload_seq;
     async_task_t *task;
     uint8_t mcp_id[64];
+    bool failed;
+    int failure_err;
+    const char *failure_stage;
 };
 
 struct voice_img_cloud_sync_msg {
@@ -1507,16 +1512,73 @@ static bool voice_img_upload_should_cancel(const struct voice_img_upload_msg *ms
     return (should_stop && *should_stop) || (msg->upload_seq != model_voice_ctx.img_upload_seq);
 }
 
-static void voice_img_upload_msg_free(struct voice_img_upload_msg *msg)
+static void voice_img_upload_failure_ui_worker(void *arg, uint32_t len)
 {
-    if (!msg) {
+    uint32_t upload_seq;
+
+    if (!arg || len < sizeof(upload_seq)) {
         return;
     }
 
+    memcpy(&upload_seq, arg, sizeof(upload_seq));
+    if (upload_seq != model_voice_ctx.img_upload_seq) {
+        LISA_UI_LOGI("ignore stale image recognition failure, seq=%u current=%u",
+                     upload_seq, model_voice_ctx.img_upload_seq);
+        return;
+    }
+
+    if (model_voice_ctx.cbs && model_voice_ctx.cbs->on_image_rec_failed) {
+        model_voice_ctx.cbs->on_image_rec_failed(model_voice_ctx.arg);
+    }
+}
+
+/* Image recognition is submitted from the UI, but JPEG encoding and the cloud
+ * request run in an async task.  If that task fails before the cloud can emit
+ * VOICE_MSG_CLOUD_IMAGE_RECOGNITION_FAILED, the presenter would otherwise
+ * remain in img_rec_in_progress forever and keep showing "uploading".  Post
+ * the existing failure callback back to the UI thread, tagging it with the
+ * upload sequence so a stale task cannot clear a newer request. */
+static void voice_img_upload_notify_failed(uint32_t upload_seq, int err,
+                                           const char *stage)
+{
+    LISA_UI_LOGW("image recognition upload failed, seq=%u, stage=%s, err=%d",
+                 upload_seq, stage ? stage : "unknown", err);
+
+    /* Keep the callback on the UI thread, where presenters and LVGL state are
+     * owned.  The work queue copies upload_seq before this task returns. */
+    if (lisa_ui_invoke_ui_delayed(voice_img_upload_failure_ui_worker,
+                                  &upload_seq, sizeof(upload_seq), 0) != 0) {
+        LISA_UI_LOGE("failed to schedule image recognition failure callback, seq=%u",
+                     upload_seq);
+    }
+}
+
+static void voice_img_upload_mark_failed(struct voice_img_upload_msg *msg,
+                                         const bool *should_stop, int err,
+                                         const char *stage)
+{
+    if (!msg || voice_img_upload_should_cancel(msg, should_stop)) {
+        return;
+    }
+
+    msg->failed = true;
+    msg->failure_err = err;
+    msg->failure_stage = stage;
+}
+
+static void voice_img_upload_release_frame(struct voice_img_upload_msg *msg)
+{
     if (msg->data) {
         lisa_ui_free(msg->data);
     }
 
+    msg->data = NULL;
+}
+
+static void voice_img_upload_msg_free(struct voice_img_upload_msg *msg)
+{
+    if (!msg) return;
+    voice_img_upload_release_frame(msg);
     lisa_ui_free(msg);
 }
 
@@ -1603,6 +1665,16 @@ static void async_task_img_upload_complete(void *user_data, bool completed, bool
     LISA_UI_LOGI("image upload task completed, seq=%u, completed=%d, interrupted=%d",
                  msg ? msg->upload_seq : 0U, completed, interrupted);
 
+    /* Run failure cleanup only after the async task has fully exited.  The UI
+     * callback publishes CAMERA_PREVIEW_EXIT, which may cancel the current
+     * upload task; doing it from the worker before completion could cancel the
+     * task while it is still unwinding. */
+    if (msg && msg->failed && completed && !interrupted &&
+        msg->upload_seq == model_voice_ctx.img_upload_seq) {
+        voice_img_upload_notify_failed(msg->upload_seq, msg->failure_err,
+                                       msg->failure_stage);
+    }
+
     voice_img_upload_msg_free(msg);
 }
 
@@ -1621,8 +1693,13 @@ static void async_task_img_upload(void *p, bool *should_stop)
         return;
     }
 
-    int ret = image_rgb565_to_jpeg(msg->data, msg->len, msg->w, msg->h, &jpeg_data, &jpeg_len);
+    int ret = image_rgb565_to_jpeg_low_memory(
+        msg->data, msg->len, msg->w, msg->h, &jpeg_data, &jpeg_len);
+    /* The software encoder has finished reading raw pixels. The compact JPEG
+     * has independent ownership, so release the raw frame before upload. */
+    voice_img_upload_release_frame(msg);
     if (ret != 0 || !jpeg_data) {
+        voice_img_upload_mark_failed(msg, should_stop, ret != 0 ? ret : -1, "jpeg");
         LISA_UI_LOGE("Failed to encode JPEG: %d", ret);
         return;
     }
@@ -1654,6 +1731,9 @@ static void async_task_img_upload(void *p, bool *should_stop)
 
         if (r == 0 && rsp.err == 0) {
             model_camera_stop();
+        } else {
+            voice_img_upload_mark_failed(msg, should_stop, r != 0 ? r : rsp.err,
+                                         "cloud");
         }
     } else if (msg->mode == IMG_REC_MODE_MCP) {
         char *url = NULL;
@@ -1665,6 +1745,7 @@ static void async_task_img_upload(void *p, bool *should_stop)
         }
 
         int upload_ret = voice_cloud_upload_jpeg_img(jpeg_data, jpeg_len, &url);
+        bool upload_succeeded = upload_ret == 0 && url && url[0] != '\0';
         if (voice_img_upload_should_cancel(msg, should_stop)) {
             LISA_UI_LOGI("jpeg upload canceled after request, seq=%u", msg->upload_seq);
             if (url) {
@@ -1674,24 +1755,37 @@ static void async_task_img_upload(void *p, bool *should_stop)
             return;
         }
 
-        cJSON *result = mcp_image_result_create(url);
-        if (result) {
-            if (url && upload_ret == 0) {
+        if (upload_succeeded) {
+            cJSON *result = mcp_image_result_create(url);
+            if (result) {
                 LISA_UI_LOGI("jpeg upload success, url: %s", url);
                 model_camera_stop();
+                if (mcp_tool_call_result_response(msg->mcp_id, result) != 0) {
+                    LISA_UI_LOGE("jpeg upload MCP response failed");
+                    upload_succeeded = false;
+                }
+                cJSON_Delete(result);
             } else {
-                LISA_UI_LOGE("jpeg upload failed");
+                LISA_UI_LOGE("jpeg upload result allocation failed");
+                upload_succeeded = false;
             }
-            mcp_tool_call_result_response(msg->mcp_id, result);
-            cJSON_Delete(result);
+        } else {
+            LISA_UI_LOGE("jpeg upload failed");
         }
 
         if (url) {
             voice_cloud_jpeg_img_url_free(url);
         }
 
-        if (upload_ret != 0 || !url || url[0] == '\0') {
-            voice_msg_pub(VOICE_MSG_APP_CAMERA_PREVIEW_EXIT, NULL, 0);
+        if (!upload_succeeded) {
+            /* Let the common completion callback clear the presenter state
+             * after this worker has fully unwound.  Its CAMERA_PREVIEW_EXIT
+             * then lets mcp_tool_camera send the pending MCP error response;
+             * responding here first would cancel this task before the failure
+             * callback can be delivered. */
+            voice_img_upload_mark_failed(msg, should_stop,
+                                         upload_ret != 0 ? upload_ret : -1,
+                                         "upload");
         }
     }
 
@@ -1714,7 +1808,10 @@ static void voice_app_camera_preview_exit(void *unused, uint32_t msg_id, void *d
 int model_voice_img_recognition(uint8_t *rgb565, uint32_t len, int width, int height)
 {
 #ifdef LISA_UI_PLATFORM_ARCS
-
+    if (!rgb565 || width <= 0 || height <= 0 || width > 4096 || height > 4096 ||
+        len != (uint32_t)width * (uint32_t)height * 2U) {
+        return -EINVAL;
+    }
     LISA_UI_LOGI("queue image recognition, mode=%u, len=%u, w=%d, h=%d",
                  model_voice_ctx.img_rec_mode, len, width, height);
 
@@ -1740,6 +1837,9 @@ int model_voice_img_recognition(uint8_t *rgb565, uint32_t len, int width, int he
     msg->mode = model_voice_ctx.img_rec_mode;
     msg->upload_seq = ++model_voice_ctx.img_upload_seq;
     msg->task = NULL;
+    msg->failed = false;
+    msg->failure_err = 0;
+    msg->failure_stage = NULL;
     memcpy(msg->mcp_id, model_voice_ctx.mcp_id, sizeof(msg->mcp_id));
 
     async_task_t *async_task = async_task_create("img_rec", 4096, 5, async_task_img_upload,

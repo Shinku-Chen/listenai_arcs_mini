@@ -1,6 +1,7 @@
 target_sources(
     ${LISA_UI_LIB_NAME}
     PRIVATE
+    lisa_ui_png_async.c
     lisa_ui_lvgl.c
     lisa_ui_mem.c
     lisa_ui_invoke.c

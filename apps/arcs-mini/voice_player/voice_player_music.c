@@ -123,16 +123,12 @@ static void voice_player_music_play_track(const music_item_t *track)
 /* ==================== 播放器回调 ==================== */
 
 /* 将底层 MUSIC 播放事件转换为自动切歌、UI 名称和 intent 消息。 */
-static void voice_player_music_event(app_player_t *player,
+static void voice_player_music_current_event(app_player_t *player,
                                      app_player_event_t event,
                                      void *user_data)
 {
     (void)player;
     (void)user_data;
-
-    if (miniapp_audio_event(player, event) || miniapp_is_active()) {
-        return;
-    }
 
     switch (event) {
     case APP_PLAYER_EVENT_PREPARED:
@@ -193,6 +189,19 @@ static void voice_player_music_event(app_player_t *player,
     }
 }
 
+static void voice_player_music_event(app_player_t *player,
+                                     app_player_event_t event,
+                                     void *user_data)
+{
+    if (miniapp_audio_event(player, event) || miniapp_is_active()) {
+        return;
+    }
+    /* Untagged system requests still have distinct internal serials. Pin the
+     * event through playlist advancement/play and UI notifications so a new
+     * track cannot be replaced by the old request's terminal callback. */
+    (void)app_player_handle_current_callback(player, event, voice_player_music_current_event, user_data);
+}
+
 /* app_player 按平台焦点策略自动 pause/stop；这里只拦截 tone 结束后的过早恢复，
  * 等待后续 TTS/session 流程通过 MUSIC intent 决定恢复时机。 */
 static bool voice_player_music_focus_changed(app_player_t *player,
@@ -211,14 +220,29 @@ static bool voice_player_music_focus_changed(app_player_t *player,
          * pending URL while the music player is not active.  Let app_player's
          * default focus policy consume that URL when focus returns.  Keep the
          * PAUSED path under the intent-controlled delayed resume policy. */
-        app_player_state_t player_state = app_player_get_state(player);
+        app_player_state_t player_state;
+        if (app_player_try_get_state(player, &player_state) != APP_PLAYER_OK) {
+            /* An active play/event consumer owns the transition. Do not block
+             * the decoder's focus callback behind its operation lock. */
+            return true;
+        }
         if (player_state != APP_PLAYER_STATE_PLAYING &&
             player_state != APP_PLAYER_STATE_PAUSED) {
             LOGI("[MUSIC] Focus acquired with pending play, use default resume policy");
             return false;
         }
-        /* Music intent owns resume timing.  Returning handled here prevents
-         * the focus bridge from auto-resuming in parallel with its timer. */
+        /* Music intent owns resume timing while a higher-priority intent is
+         * still on top.  A cloud TTS URL can arrive after that session has
+         * already been popped; in that case no MUSIC on_resumed hook will be
+         * generated, so let the focus bridge recover the paused player here.
+         * Keep explicit user pause authoritative. */
+        if (player_state == APP_PLAYER_STATE_PAUSED &&
+            voice_intent_top() == INTENT_MUSIC &&
+            !voice_intent_music_is_user_paused() &&
+            by_which != player) {
+            LOGI("[MUSIC] Focus acquired with MUSIC on top, use default resume policy");
+            return false;
+        }
         LOGI("[MUSIC] Focus acquired, waiting for intent resume policy");
         return true;
     case APP_PLAYER_FOCUS_BACKGROUND:

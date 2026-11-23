@@ -12,6 +12,7 @@
 
 int model_camera_init(void);
 int model_camera_capture(uint8_t *in, uint32_t len);
+int model_camera_capture_preview(uint8_t *in, uint32_t len);
 int model_camera_stop(void);
 int model_camera_suspend(void);
 int model_camera_resume(void);

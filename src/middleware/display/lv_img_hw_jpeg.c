@@ -102,6 +102,8 @@ static lv_res_t jpeg_open(lv_img_decoder_t *decoder, lv_img_decoder_dsc_t *dsc)
         return LV_RES_INV;
     }
 #if LV_COLOR_16_SWAP
+    /* Keep the decoded buffer consistent with LVGL's configured RGB565
+     * byte order. Do not swap it when LV_COLOR_16_SWAP is disabled. */
     for (uint32_t i = 0; i < capacity; i += 2) {
         uint8_t tmp = pixels[i];
         pixels[i] = pixels[i + 1];

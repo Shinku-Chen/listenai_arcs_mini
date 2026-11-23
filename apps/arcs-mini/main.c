@@ -292,7 +292,6 @@ int main(int argc, char **argv)
     voice_player_network_tone_ui_ready();
 
 
-    vTaskDelay(pdMS_TO_TICKS(3000));
     while (1) {
         boot_watchdog_feed();
         vTaskDelay(pdMS_TO_TICKS(100));

@@ -7,13 +7,13 @@
 #include "lisa_ui_assets.h"
 #include "lisa_ui_fonts.h"
 #include "lisa_ui_anim_ext.h"
+#include "lisa_ui_button_hint.h"
 
 LV_IMG_DECLARE(icons_ic_status_duplex_interruptible_png);
 LV_IMG_DECLARE(icons_ic_status_duplex_non_interruptible_png);
 LV_IMG_DECLARE(icons_ic_status_tf_card_png);
 LV_IMG_DECLARE(icons_ic_status_usb_png);
 LV_IMG_DECLARE(icons_ic_status_alarm_png);
-LV_IMG_DECLARE(icons_icon_finger_png);
 
 #define LISA_UI_EMOJI_DEFAULT_OFFSET_Y      (-10)
 #define LISA_UI_CONTENT_TEXT_BOTTOM_MARGIN  12
@@ -39,12 +39,6 @@ LV_IMG_DECLARE(icons_icon_finger_png);
                                            LISA_UI_STATUS_ICON_ALARM | \
                                            LISA_UI_STATUS_ICON_BATTERY)
 
-#if defined(CONFIG_BOARD_ARCS_MINI3) && CONFIG_BOARD_ARCS_MINI3
-#define POWER_KEY_HINT_SIZE 20
-static uint8_t s_power_key_hint_buf[LV_CANVAS_BUF_SIZE_TRUE_COLOR_ALPHA(
-    POWER_KEY_HINT_SIZE, POWER_KEY_HINT_SIZE)];
-#endif
-
 static void lisa_ui_llm_primary_class_constructor(const lv_obj_class_t *class_p, lv_obj_t *obj);
 static void lisa_ui_llm_primary_align_usb_icon(lisa_ui_llm_primary_t *llm_primary);
 static void lisa_ui_llm_primary_align_status_icon_container(lisa_ui_llm_primary_t *llm_primary);
@@ -53,47 +47,6 @@ static uint32_t lisa_ui_llm_primary_status_icons_visibility_get(
     const lisa_ui_llm_primary_t *llm_primary);
 static void lisa_ui_llm_primary_status_icons_apply_visibility(
     lisa_ui_llm_primary_t *llm_primary);
-
-lv_obj_t *lisa_ui_llm_primary_power_key_hint_create(lv_obj_t *parent)
-{
-#if !defined(CONFIG_BOARD_ARCS_MINI3) || !CONFIG_BOARD_ARCS_MINI3
-    LV_UNUSED(parent);
-    return NULL;
-#else
-    lv_obj_t *canvas;
-    lv_draw_rect_dsc_t draw_dsc;
-    lv_point_t points[3] = {
-        {POWER_KEY_HINT_SIZE - 1, 0},
-        {POWER_KEY_HINT_SIZE - 1, POWER_KEY_HINT_SIZE - 1},
-        {0, 0},
-    };
-
-    if (!parent) {
-        return NULL;
-    }
-
-    canvas = lv_canvas_create(parent);
-    if (!canvas) {
-        return NULL;
-    }
-
-    lv_canvas_set_buffer(canvas, s_power_key_hint_buf,
-                         POWER_KEY_HINT_SIZE, POWER_KEY_HINT_SIZE,
-                         LV_IMG_CF_TRUE_COLOR_ALPHA);
-    lv_canvas_fill_bg(canvas, lv_color_black(), LV_OPA_TRANSP);
-    lv_draw_rect_dsc_init(&draw_dsc);
-    draw_dsc.bg_color = lv_color_white();
-    draw_dsc.bg_opa = LV_OPA_COVER;
-    lv_canvas_draw_polygon(canvas, points, 3, &draw_dsc);
-
-    lv_obj_set_size(canvas, POWER_KEY_HINT_SIZE, POWER_KEY_HINT_SIZE);
-    lv_obj_clear_flag(canvas, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(canvas, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING);
-    lv_obj_align(canvas, LV_ALIGN_TOP_RIGHT, 0, 0);
-    lv_obj_move_foreground(canvas);
-    return canvas;
-#endif
-}
 
 const lv_obj_class_t lisa_ui_llm_primary_class = {
     .base_class = &lisa_ui_llm_base_class,
@@ -226,16 +179,7 @@ static void lisa_ui_llm_primary_class_constructor(const lv_obj_class_t *class_p,
     // 创建图片提示文本标签（覆盖在图片下方，默认隐藏）
     llm_primary->img_hint = lv_label_create(obj);
 
-    // 创建左下角操作提示图标和文本（默认隐藏）
-    llm_primary->finger_hint_icon = lv_img_create(obj);
-    llm_primary->finger_hint_label = lv_label_create(obj);
-#ifdef CONFIG_BOARD_ARCS_MINI3
-    /* Keep the hint at the physical top-right corner. */
-    llm_primary->power_key_hint = lisa_ui_llm_primary_power_key_hint_create(obj);
-    if (llm_primary->power_key_hint) {
-        lv_obj_align(llm_primary->power_key_hint, LV_ALIGN_TOP_RIGHT, 0, 0);
-    }
-#endif
+    llm_primary->button_hint = lisa_ui_button_hint_create(obj);
 
     // 创建内容文本容器（下半部分）
     llm_primary->content_container = lv_obj_create(container);
@@ -330,29 +274,6 @@ lv_obj_t *lisa_ui_llm_primary_create(lv_obj_t *parent)
     lv_obj_add_flag(llm_primary->img_hint, LV_OBJ_FLAG_IGNORE_LAYOUT);
     lv_obj_align(llm_primary->img_hint, LV_ALIGN_BOTTOM_MID, 0, -5);
     lv_obj_move_foreground(llm_primary->img_hint);
-
-    lv_img_set_src(llm_primary->finger_hint_icon, &icons_icon_finger_png);
-    lv_obj_add_flag(llm_primary->finger_hint_icon, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(llm_primary->finger_hint_icon, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING);
-    lv_obj_align(llm_primary->finger_hint_icon, LV_ALIGN_BOTTOM_LEFT, 0, -10);
-    lv_obj_move_foreground(llm_primary->finger_hint_icon);
-
-    lv_label_set_text(llm_primary->finger_hint_label, "");
-    lv_obj_set_style_text_color(llm_primary->finger_hint_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_font(llm_primary->finger_hint_label, &lv_font_chinese_16, LV_PART_MAIN);
-    lv_obj_set_style_text_align(llm_primary->finger_hint_label, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
-    lv_obj_set_width(llm_primary->finger_hint_label, LV_PCT(70));
-    lv_label_set_long_mode(llm_primary->finger_hint_label, LV_LABEL_LONG_WRAP);
-    lv_obj_add_flag(llm_primary->finger_hint_label, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(llm_primary->finger_hint_label, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING);
-    lv_obj_align_to(llm_primary->finger_hint_label, llm_primary->finger_hint_icon, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
-    lv_obj_move_foreground(llm_primary->finger_hint_label);
-
-#ifdef CONFIG_BOARD_ARCS_MINI3
-    if (llm_primary->power_key_hint) {
-        lv_obj_add_flag(llm_primary->power_key_hint, LV_OBJ_FLAG_HIDDEN);
-    }
-#endif
 
     // 设置内容文本容器（放在屏幕底部，不遮挡表情）
     lv_coord_t content_text_height =
@@ -751,8 +672,7 @@ void lisa_ui_llm_primary_img_hide(lv_obj_t *obj)
 
     lv_obj_add_flag(llm_primary->img, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(llm_primary->img_hint, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(llm_primary->finger_hint_icon, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(llm_primary->finger_hint_label, LV_OBJ_FLAG_HIDDEN);
+    lisa_ui_button_hint_hide(llm_primary->button_hint);
 
     lv_obj_clear_flag(llm_primary->emoji_anim, LV_OBJ_FLAG_HIDDEN);
 #ifndef CONFIG_BOARD_ARCS_MINI_DOLL_V2
@@ -760,7 +680,14 @@ void lisa_ui_llm_primary_img_hide(lv_obj_t *obj)
 #endif
 }
 
-void lisa_ui_llm_primary_img_show(lv_obj_t *obj, void *img)
+void lisa_ui_llm_primary_camera_frame_align(lv_obj_t *obj)
+{
+    lisa_ui_llm_primary_t *view = (lisa_ui_llm_primary_t *)obj;
+    lv_obj_update_layout(view->img);
+    lv_obj_align(view->img, LV_ALIGN_CENTER, 0, -40);
+}
+
+static void primary_img_show(lv_obj_t *obj, void *img, uint16_t zoom)
 {
     lisa_ui_llm_primary_t *llm_primary = (lisa_ui_llm_primary_t *)obj;
     bool enable_zoom = true;
@@ -781,19 +708,27 @@ void lisa_ui_llm_primary_img_show(lv_obj_t *obj, void *img)
         }
     }
 
-    /* 128 = 256 * 0.5 (50% scale) */
-    lv_img_set_zoom(llm_primary->img, enable_zoom ? 128 : LV_IMG_ZOOM_NONE);
+    /* Camera preview pixels already match the display size; other images use 50%. */
+    lv_img_set_zoom(llm_primary->img, enable_zoom ? zoom : LV_IMG_ZOOM_NONE);
 
     lv_obj_add_flag(llm_primary->img, LV_OBJ_FLAG_FLOATING);
 
-    lv_obj_update_layout(llm_primary->img);
-
-    lv_obj_align(llm_primary->img, LV_ALIGN_CENTER, 0, -40);
+    lisa_ui_llm_primary_camera_frame_align(obj);
 
     lv_obj_clear_flag(llm_primary->img, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_style_opa(llm_primary->img, LV_OPA_COVER, 0);  /* Ensure fully visible */
 
     lv_obj_add_flag(llm_primary->emoji_anim, LV_OBJ_FLAG_HIDDEN);
+}
+
+void lisa_ui_llm_primary_img_show(lv_obj_t *obj, void *img)
+{
+    primary_img_show(obj, img, 128);
+}
+
+void lisa_ui_llm_primary_camera_preview_show(lv_obj_t *obj, void *img)
+{
+    primary_img_show(obj, img, LV_IMG_ZOOM_NONE);
 }
 
 void lisa_ui_llm_primary_query_img_show(lv_obj_t *obj, const void *img)
@@ -870,39 +805,20 @@ void lisa_ui_llm_primary_img_hint_hide(lv_obj_t *obj)
     lv_obj_add_flag(llm_primary->img_hint, LV_OBJ_FLAG_HIDDEN);
 }
 
-void lisa_ui_llm_primary_finger_hint_show(lv_obj_t *obj, const char *text)
+void lisa_ui_llm_primary_button_hint_show(lv_obj_t *obj, const char *text)
 {
-    if (!lisa_ui_llm_primary_is_valid(obj)) {
-        return;
+    if (lisa_ui_llm_primary_is_valid(obj)) {
+        lisa_ui_llm_primary_t *view = (lisa_ui_llm_primary_t *)obj;
+        lisa_ui_button_hint_show(view->button_hint, text);
     }
-
-    lisa_ui_llm_primary_t *llm_primary = (lisa_ui_llm_primary_t *)obj;
-    if (!llm_primary->finger_hint_icon || !llm_primary->finger_hint_label) {
-        return;
-    }
-
-    lv_label_set_text(llm_primary->finger_hint_label, text ? text : "");
-    lv_obj_align(llm_primary->finger_hint_icon, LV_ALIGN_BOTTOM_LEFT, 0, -10);
-    lv_obj_align_to(llm_primary->finger_hint_label, llm_primary->finger_hint_icon, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
-    lv_obj_move_foreground(llm_primary->finger_hint_icon);
-    lv_obj_move_foreground(llm_primary->finger_hint_label);
-    lv_obj_clear_flag(llm_primary->finger_hint_icon, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(llm_primary->finger_hint_label, LV_OBJ_FLAG_HIDDEN);
 }
 
-void lisa_ui_llm_primary_finger_hint_hide(lv_obj_t *obj)
+void lisa_ui_llm_primary_button_hint_hide(lv_obj_t *obj)
 {
-    if (!lisa_ui_llm_primary_is_valid(obj)) {
-        return;
+    if (lisa_ui_llm_primary_is_valid(obj)) {
+        lisa_ui_llm_primary_t *view = (lisa_ui_llm_primary_t *)obj;
+        lisa_ui_button_hint_hide(view->button_hint);
     }
-
-    lisa_ui_llm_primary_t *llm_primary = (lisa_ui_llm_primary_t *)obj;
-    if (!llm_primary->finger_hint_icon || !llm_primary->finger_hint_label) {
-        return;
-    }
-
-    lv_obj_add_flag(llm_primary->finger_hint_icon, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(llm_primary->finger_hint_label, LV_OBJ_FLAG_HIDDEN);
 }
 
 static uint32_t lisa_ui_llm_primary_status_icons_visibility_get(
@@ -1014,56 +930,4 @@ void lisa_ui_llm_primary_set_status_icons_visible(lv_obj_t *obj, bool visible)
 
     llm_primary->status_icons_suppressed = false;
     lisa_ui_llm_primary_status_icons_apply_visibility(llm_primary);
-}
-
-void lisa_ui_llm_primary_finger_hint_icon_hide(lv_obj_t *obj)
-{
-#ifndef CONFIG_BOARD_ARCS_MINI3
-    LV_UNUSED(obj);
-    return;
-#else
-    if (!lisa_ui_llm_primary_is_valid(obj)) {
-        return;
-    }
-
-    lisa_ui_llm_primary_t *llm_primary = (lisa_ui_llm_primary_t *)obj;
-    if (llm_primary->finger_hint_icon) {
-        lv_obj_add_flag(llm_primary->finger_hint_icon, LV_OBJ_FLAG_HIDDEN);
-    }
-#endif
-}
-
-void lisa_ui_llm_primary_power_key_hint_show(lv_obj_t *obj)
-{
-#ifndef CONFIG_BOARD_ARCS_MINI3
-    LV_UNUSED(obj);
-    return;
-#else
-    if (!lisa_ui_llm_primary_is_valid(obj)) {
-        return;
-    }
-
-    lisa_ui_llm_primary_t *llm_primary = (lisa_ui_llm_primary_t *)obj;
-    if (llm_primary->power_key_hint) {
-        lv_obj_clear_flag(llm_primary->power_key_hint, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_move_foreground(llm_primary->power_key_hint);
-    }
-#endif
-}
-
-void lisa_ui_llm_primary_power_key_hint_hide(lv_obj_t *obj)
-{
-#ifndef CONFIG_BOARD_ARCS_MINI3
-    LV_UNUSED(obj);
-    return;
-#else
-    if (!lisa_ui_llm_primary_is_valid(obj)) {
-        return;
-    }
-
-    lisa_ui_llm_primary_t *llm_primary = (lisa_ui_llm_primary_t *)obj;
-    if (llm_primary->power_key_hint) {
-        lv_obj_add_flag(llm_primary->power_key_hint, LV_OBJ_FLAG_HIDDEN);
-    }
-#endif
 }

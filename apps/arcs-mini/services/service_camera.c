@@ -8,9 +8,6 @@
 #include "lisa_kv.h"
 #include "lisa_device.h"
 #include "lisa_camera.h"
-#ifdef CONFIG_LISA_CAMERA_CPDMA_TRANSFORM
-#include "lisa_camera_rgb565.h"
-#endif
 #include "lisa_gpio.h"
 
 #include "IOMuxManager.h"
@@ -19,6 +16,7 @@
 #include "board.h"
 
 #include "service_camera.h"
+#include "lisa_time.h"
 
 /* ---- 配置 --------------------------------------------------------------- */
 
@@ -39,25 +37,18 @@
 #endif
 
 /*
- * 输出 320×240 RGB565。两条采集路径按 SoC 选择：
- *   16M（LS2684）：DVP 直出 640×480 全画幅 → CPU 最近邻 resize，画质优先；
- *   8M（LS2663）：GC0328 硬件跳采直出 320×240，帧缓冲 1.2MB→300KB，省内存
- *                （代价是每帧更慢）。
+ * GC0328 全画幅 2×2 跳采，DVP 统一接收 320×240 RGB565。
+ * 拍照保留采集尺寸；预览在同一 CPU 转换中二倍抽点，两帧缓冲共 300 KiB。
  * 旋转按板型：MINI 摄像头旋转安装需 90° CW；MINI3 正装无需旋转。
  */
 
-#define CAMERA_CAPTURE_WIDTH  640
-#define CAMERA_CAPTURE_HEIGHT 480
+#define CAMERA_SENSOR_WIDTH   640
+#define CAMERA_SENSOR_HEIGHT  480
+#define CAMERA_CAPTURE_WIDTH  320
+#define CAMERA_CAPTURE_HEIGHT 240
 #define CAMERA_OUTPUT_WIDTH   320
 #define CAMERA_OUTPUT_HEIGHT  240
 #define CAMERA_CAPTURE_DROP_STALE_FRAMES 2
-
-/* 8M PSRAM SoC 启用硬件跳采省内存；16M 保持全画幅软件降采样 */
-#if defined(CONFIG_SOC_LS2663) || defined(CONFIG_SOC_LS2683)
-#define CAMERA_USE_SUBSAMPLE 1
-#else
-#define CAMERA_USE_SUBSAMPLE 0
-#endif
 
 /* MINI3 摄像头正装无需旋转；其余（MINI）需要 90° CW */
 #ifdef CONFIG_BOARD_ARCS_MINI3
@@ -208,9 +199,9 @@ int service_camera_init(void)
             .i2c_dev       = cam_ctx.i2c_dev,
         },
         .xclk_freq_hz    = 18000000,
-        /* DVP 需双缓冲做乒乓：一个由 DMA 填充、一个交给消费者，单缓冲会导致
-         * ISR 永远腾不出空闲帧、capture 超时。*/
+        /* 一帧由 DMA 填充，一帧交给消费者；配置跳采后再分配最终尺寸缓冲。 */
         .fb_count        = 2,
+        .defer_fb_alloc  = true,
         .enable_colorbar = false,
     };
 
@@ -228,8 +219,8 @@ int service_camera_init(void)
     lisa_camera_crop_t crop = {
         .x      = 0,
         .y      = 0,
-        .width  = CAMERA_CAPTURE_WIDTH,
-        .height = CAMERA_CAPTURE_HEIGHT,
+        .width  = CAMERA_SENSOR_WIDTH,
+        .height = CAMERA_SENSOR_HEIGHT,
     };
     ret = lisa_camera_set_crop(cam_ctx.camera_dev, &crop);
     if (ret != LISA_DEVICE_OK) {
@@ -249,18 +240,14 @@ int service_camera_init(void)
     lisa_camera_set_hmirror(cam_ctx.camera_dev, hmirror);
     lisa_camera_set_vflip(cam_ctx.camera_dev, vflip);
 
-#if CAMERA_USE_SUBSAMPLE
-    /* 3c. 硬件跳采 (0x59/0x5A): sensor 内部抽点直出 320×240，DVP 帧缓冲
-     * 从 2×640×480×2 (1.2MB) 降到 2×320×240×2 (300KB)，为 8M PSRAM 上的
-     * 拍照留出堆空间。代价是每帧更慢，预览帧率降低。*/
-    uint8_t row_ratio = CAMERA_CAPTURE_HEIGHT / CAMERA_OUTPUT_HEIGHT;
-    uint8_t col_ratio = CAMERA_CAPTURE_WIDTH / CAMERA_OUTPUT_WIDTH;
+    /* 3c. 全画幅整数跳采，保留视角和曝光时序。 */
+    uint8_t row_ratio = CAMERA_SENSOR_HEIGHT / CAMERA_CAPTURE_HEIGHT;
+    uint8_t col_ratio = CAMERA_SENSOR_WIDTH / CAMERA_CAPTURE_WIDTH;
     ret = lisa_camera_set_subsample(cam_ctx.camera_dev, row_ratio, col_ratio);
     if (ret != LISA_DEVICE_OK) {
         LISA_LOGE(TAG, "Subsample config failed: %d", ret);
         return -6;
     }
-#endif
 
     /* ================================================================
      * Phase 4: DVP 总线配置
@@ -283,15 +270,8 @@ int service_camera_init(void)
         },
     };
 
-    /* 跳采路径 DVP 直出 320×240（帧缓冲 150KB/个）；全画幅路径直出 640×480，
-     * 由 capture 软件降采样到 320×240。*/
-#if CAMERA_USE_SUBSAMPLE
-    bus_config.width        = CAMERA_OUTPUT_WIDTH;
-    bus_config.height       = CAMERA_OUTPUT_HEIGHT;
-#else
     bus_config.width        = CAMERA_CAPTURE_WIDTH;
     bus_config.height       = CAMERA_CAPTURE_HEIGHT;
-#endif
     bus_config.pixel_format = lisa_camera_get_pixformat(cam_ctx.camera_dev);
 
     /* 旋转路径对外尺寸为 240×320（宽高互换）；不旋转则 320×240 */
@@ -320,7 +300,8 @@ int service_camera_init(void)
     return 0;
 }
 
-int service_camera_capture(uint8_t *buffer, uint32_t buffer_len)
+static int service_camera_capture_scaled(uint8_t *buffer, uint32_t buffer_len,
+                                         uint16_t scaled_w, uint16_t scaled_h)
 {
     lisa_camera_fb_t *fb = NULL;
     int ret;
@@ -330,9 +311,9 @@ int service_camera_capture(uint8_t *buffer, uint32_t buffer_len)
         return -1;
     }
 
-    if (!buffer || buffer_len < service_camera_frame_bytes(cam_ctx.width, cam_ctx.height)) {
+    if (!buffer || buffer_len < service_camera_frame_bytes(scaled_w, scaled_h)) {
         LISA_LOGE(TAG, "Invalid buffer: need >= %u bytes",
-                  service_camera_frame_bytes(cam_ctx.width, cam_ctx.height));
+                  service_camera_frame_bytes(scaled_w, scaled_h));
         return -2;
     }
 
@@ -341,62 +322,68 @@ int service_camera_capture(uint8_t *buffer, uint32_t buffer_len)
         return -3;
     }
 
+    bool warming_up = !cam_ctx.streaming;
     ret = service_camera_start_streaming();
     if (ret != 0) {
         return ret;
     }
 
-    ret = service_camera_capture_frame(&fb, CAMERA_CAPTURE_DROP_STALE_FRAMES);
+    /* Warm the sensor only at stream start. Discarding two live frames on every
+     * call divides preview throughput by three and blocks the UI event loop. */
+    uint8_t drop_frames = warming_up ? CAMERA_CAPTURE_DROP_STALE_FRAMES : 0;
+    ret = service_camera_capture_frame(&fb, drop_frames);
     if (ret != 0) {
         service_camera_stop_stream();
         return ret;
     }
 
-#ifdef CONFIG_LISA_CAMERA_CPDMA_TRANSFORM
-    if (lisa_camera_rgb565_transform(fb->buf, fb->width, fb->height, buffer, buffer_len,
-                                     CAMERA_OUTPUT_WIDTH, CAMERA_OUTPUT_HEIGHT,
-                                     CAMERA_ROTATE_CW90 != 0, true) == 0) {
+    /* With two capture buffers, a slow consumer can leave one old frame queued.
+     * Refresh it once after a UI stall without waiting for extra live frames. */
+    if (lisa_os_get_tick_ms() - fb->timestamp > 100U) {
         lisa_camera_release_fb(cam_ctx.camera_dev, fb);
-        return 0;
+        ret = service_camera_capture_frame(&fb, 0);
+        if (ret != 0) {
+            service_camera_stop_stream();
+            return ret;
+        }
     }
-    /* No free channel, allocation failure or DMA timeout: use the CPU path. */
-#endif
 
-    /* fb→输出：最近邻降采样（fb==输出尺寸时退化为 1:1）+ RGB565 字节交换。
-     * 除法项统一处理 640×480 全画幅与 320×240 跳采两种输入。*/
-    const uint8_t *src = fb->buf;
+    /* Tile the transpose so both source and destination cache lines are reused.
+     * Both boards use sensor QVGA; the preview is an exact integer reduction. */
+    const uint16_t *src = (const uint16_t *)fb->buf;
+    uint16_t *dst = (uint16_t *)buffer;
+    uint32_t x_step = fb->width / scaled_w;
+    uint32_t y_step = fb->height / scaled_h;
+    for (uint32_t ty = 0; ty < scaled_h; ty += 16) {
+        for (uint32_t tx = 0; tx < scaled_w; tx += 16) {
+            for (uint32_t y = ty; y < ty + 16 && y < scaled_h; y++) {
+                const uint16_t *row = src + y * y_step * fb->width;
+                for (uint32_t x = tx; x < tx + 16 && x < scaled_w; x++) {
+                    uint16_t pixel = row[x * x_step];
+                    pixel = (uint16_t)((pixel << 8) | (pixel >> 8));
 #if CAMERA_ROTATE_CW90
-    /* 顺时针旋转 90° 写出 240×320：dst(x,y) ← 旋转前 (pre_x=y, pre_y=239-x)。*/
-    for (uint32_t dst_y = 0; dst_y < cam_ctx.height; dst_y++) {
-        uint32_t src_x = dst_y * fb->width / CAMERA_OUTPUT_WIDTH;
-        uint8_t *dst_row = buffer + dst_y * cam_ctx.width * 2U;
-        for (uint32_t dst_x = 0; dst_x < cam_ctx.width; dst_x++) {
-            uint32_t pre_y = (uint32_t)(CAMERA_OUTPUT_HEIGHT - 1U) - dst_x;
-            uint32_t src_y = pre_y * fb->height / CAMERA_OUTPUT_HEIGHT;
-            const uint8_t *s = src + (src_y * fb->width + src_x) * 2U;
-            uint8_t *d = dst_row + dst_x * 2U;
-            d[0] = s[1];
-            d[1] = s[0];
-        }
-    }
+                    dst[x * scaled_h + scaled_h - 1U - y] = pixel;
 #else
-    /* 不旋转，直接写出 320×240（摄像头正装）。*/
-    for (uint32_t dst_y = 0; dst_y < cam_ctx.height; dst_y++) {
-        uint32_t src_y = dst_y * fb->height / CAMERA_OUTPUT_HEIGHT;
-        uint8_t *dst_row = buffer + dst_y * cam_ctx.width * 2U;
-        for (uint32_t dst_x = 0; dst_x < cam_ctx.width; dst_x++) {
-            uint32_t src_x = dst_x * fb->width / CAMERA_OUTPUT_WIDTH;
-            const uint8_t *s = src + (src_y * fb->width + src_x) * 2U;
-            uint8_t *d = dst_row + dst_x * 2U;
-            d[0] = s[1];
-            d[1] = s[0];
+                    dst[y * scaled_w + x] = pixel;
+#endif
+                }
+            }
         }
     }
-#endif
 
     lisa_camera_release_fb(cam_ctx.camera_dev, fb);
 
     return 0;
+}
+
+int service_camera_capture(uint8_t *buffer, uint32_t buffer_len)
+{
+    return service_camera_capture_scaled(buffer, buffer_len, CAMERA_OUTPUT_WIDTH, CAMERA_OUTPUT_HEIGHT);
+}
+
+int service_camera_capture_preview(uint8_t *buffer, uint32_t buffer_len)
+{
+    return service_camera_capture_scaled(buffer, buffer_len, CAMERA_OUTPUT_WIDTH / 2, CAMERA_OUTPUT_HEIGHT / 2);
 }
 
 int service_camera_stop(void)

@@ -10,12 +10,8 @@
 #include "lisa_ui_assets.h"
 #include "lisa_ui_llm_base.h"
 #include "lisa_ui_fonts.h"
-#ifdef CONFIG_BOARD_ARCS_MINI3
-#include "lisa_ui_llm_primary.h"
-#endif
+#include "lisa_ui_button_hint.h"
 #include <stdio.h>
-
-LV_IMG_DECLARE(icons_icon_finger_png);
 
 typedef struct {
     lisa_ui_llm_base_t base;
@@ -27,17 +23,19 @@ typedef struct {
     lv_obj_t *package_info_label;
     lv_obj_t *version_label;
     lv_obj_t *eta_label;
-    lv_obj_t *finger_icon;
-    lv_obj_t *finger_hint_label;
-#ifdef CONFIG_BOARD_ARCS_MINI3
-    lv_obj_t *power_key_hint;
-#endif
+    lv_obj_t *button_hint;
     char status_text[64];
     char progress_text[224];
     char step_text[48];
     char package_info_text[512];
     char version_text[80];
     char eta_text[96];
+    ota_state_e previous_state;
+    ota_target_e previous_target;
+    uint32_t previous_index;
+    uint32_t previous_total;
+    uint32_t previous_percent;
+    uint32_t previous_eta_min;
 } lisa_ui_ota_view_t;
 
 static void ota_view_constructor(const lv_obj_class_t *class_p, lv_obj_t *obj);
@@ -147,31 +145,7 @@ static void ota_view_constructor(const lv_obj_class_t *class_p, lv_obj_t *obj)
     lv_obj_set_style_text_align(view->eta_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(view->eta_label, LV_ALIGN_BOTTOM_MID, 0, -12);
 
-    view->finger_icon = lv_img_create(obj);
-    lv_img_set_src(view->finger_icon, &icons_icon_finger_png);
-    lv_obj_add_flag(view->finger_icon, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(view->finger_icon, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING);
-    lv_obj_align(view->finger_icon, LV_ALIGN_BOTTOM_LEFT, 12, -16);
-    lv_obj_move_foreground(view->finger_icon);
-
-    view->finger_hint_label = lv_label_create(obj);
-    lv_label_set_text(view->finger_hint_label, "");
-    lv_obj_set_style_text_color(view->finger_hint_label, lv_color_white(), 0);
-    lv_obj_set_style_text_font(view->finger_hint_label, &lv_font_chinese_16, 0);
-    lv_obj_set_style_text_align(view->finger_hint_label, LV_TEXT_ALIGN_LEFT, 0);
-    lv_obj_set_width(view->finger_hint_label, LV_PCT(70));
-    lv_label_set_long_mode(view->finger_hint_label, LV_LABEL_LONG_WRAP);
-    lv_obj_add_flag(view->finger_hint_label, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(view->finger_hint_label, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING);
-    lv_obj_align_to(view->finger_hint_label, view->finger_icon, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
-    lv_obj_move_foreground(view->finger_hint_label);
-
-#ifdef CONFIG_BOARD_ARCS_MINI3
-    view->power_key_hint = lisa_ui_llm_primary_power_key_hint_create(obj);
-    if (view->power_key_hint) {
-        lv_obj_add_flag(view->power_key_hint, LV_OBJ_FLAG_HIDDEN);
-    }
-#endif
+    view->button_hint = lisa_ui_button_hint_create(obj);
 }
 
 static void ota_view_show_checking(lisa_ui_ota_view_t *view, const ota_state_t *state)
@@ -193,43 +167,20 @@ static void ota_view_show_checking(lisa_ui_ota_view_t *view, const ota_state_t *
 
 static void ota_view_show_action_hint(lisa_ui_ota_view_t *view, const char *text)
 {
-    if (view == NULL || view->finger_icon == NULL || view->finger_hint_label == NULL) {
+    if (!view) {
         return;
     }
-
-    lv_label_set_text_static(view->finger_hint_label, text ? text : "");
-    lv_obj_align(view->finger_icon, LV_ALIGN_BOTTOM_LEFT, 12, -16);
-    lv_obj_align_to(view->finger_hint_label, view->finger_icon, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
-    lv_obj_move_foreground(view->finger_icon);
-    lv_obj_move_foreground(view->finger_hint_label);
-    lv_obj_clear_flag(view->finger_icon, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(view->finger_hint_label, LV_OBJ_FLAG_HIDDEN);
+    lisa_ui_button_hint_show(view->button_hint, text);
     lv_obj_add_flag(view->eta_label, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void ota_view_hide_action_hint(lisa_ui_ota_view_t *view)
 {
-    if (view == NULL) {
+    if (!view) {
         return;
     }
-
-    if (view->finger_icon != NULL) {
-        lv_obj_add_flag(view->finger_icon, LV_OBJ_FLAG_HIDDEN);
-    }
-
-    if (view->finger_hint_label != NULL) {
-        lv_obj_add_flag(view->finger_hint_label, LV_OBJ_FLAG_HIDDEN);
-    }
-
-    if (view->eta_label != NULL) {
-        lv_obj_clear_flag(view->eta_label, LV_OBJ_FLAG_HIDDEN);
-    }
-
-#ifdef CONFIG_BOARD_ARCS_MINI3
-    if (view->power_key_hint != NULL) {
-        lv_obj_add_flag(view->power_key_hint, LV_OBJ_FLAG_HIDDEN);
-    }
-#endif
+    lisa_ui_button_hint_hide(view->button_hint);
+    lv_obj_clear_flag(view->eta_label, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void ota_view_scroll_notes(void *obj, int32_t y)
@@ -285,13 +236,6 @@ static void ota_view_show_package_info(lisa_ui_ota_view_t *view, const ota_state
         lv_anim_start(&anim);
     }
     ota_view_show_action_hint(view, "单击：更新\n长按：下次再说");
-#ifdef CONFIG_BOARD_ARCS_MINI3
-    lv_obj_add_flag(view->finger_icon, LV_OBJ_FLAG_HIDDEN);
-    if (view->power_key_hint) {
-        lv_obj_clear_flag(view->power_key_hint, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_move_foreground(view->power_key_hint);
-    }
-#endif
 }
 
 static void ota_view_destructor(const lv_obj_class_t *class_p, lv_obj_t *obj)
@@ -330,12 +274,20 @@ void lisa_ui_ota_view_update(lv_obj_t *obj, const ota_state_t *state)
     }
 
     lisa_ui_ota_view_t *view = (lisa_ui_ota_view_t *)obj;
-    lv_obj_add_flag(view->progress_bar, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(view->step_label, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_align(view->status_label, LV_ALIGN_CENTER, 0, -16);
-    lv_obj_align(view->progress_label, LV_ALIGN_CENTER, 0, 8);
-    lv_obj_set_style_text_font(view->progress_label, &lv_font_chinese_16, 0);
-    if (state->state != OTA_STATE_PACKAGE_INFO) {
+    bool layout_changed = view->previous_state != state->state ||
+                          view->previous_target != state->target ||
+                          view->previous_index != state->update_index ||
+                          view->previous_total != state->update_total;
+
+    /* 下载进度不改变布局，避免每次进度消息都隐藏、移动并重绘静态内容。 */
+    if (layout_changed) {
+        lv_obj_add_flag(view->progress_bar, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(view->step_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_align(view->status_label, LV_ALIGN_CENTER, 0, -16);
+        lv_obj_align(view->progress_label, LV_ALIGN_CENTER, 0, 8);
+        lv_obj_set_style_text_font(view->progress_label, &lv_font_chinese_16, 0);
+    }
+    if (layout_changed && state->state != OTA_STATE_PACKAGE_INFO) {
         ota_view_hide_action_hint(view);
         lv_obj_add_flag(view->package_info_container, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(view->version_label, LV_OBJ_FLAG_HIDDEN);
@@ -352,35 +304,40 @@ void lisa_ui_ota_view_update(lv_obj_t *obj, const ota_state_t *state)
         ota_view_show_package_info(view, state);
         break;
     case OTA_STATE_UPDATING: {
-        lv_obj_align(view->status_label, LV_ALIGN_CENTER, 0, -42);
-        lv_obj_align(view->progress_label, LV_ALIGN_CENTER, 0, 28);
-        if (state->target == OTA_TARGET_APP) {
-            snprintf(view->status_text, sizeof(view->status_text), "正在下载系统更新…");
-        } else {
-            snprintf(view->status_text, sizeof(view->status_text), "正在更新%s",
-                     ota_target_name(state->target));
-        }
-        lv_label_set_text_static(view->status_label, view->status_text);
-        if (state->update_total > 1) {
-            snprintf(view->step_text, sizeof(view->step_text), "第 %u 项，共 %u 项",
-                     state->update_index, state->update_total);
-            lv_label_set_text_static(view->step_label, view->step_text);
-            lv_obj_clear_flag(view->step_label, LV_OBJ_FLAG_HIDDEN);
+        if (layout_changed) {
+            lv_obj_align(view->status_label, LV_ALIGN_CENTER, 0, -42);
+            lv_obj_align(view->progress_label, LV_ALIGN_CENTER, 0, 28);
+            if (state->target == OTA_TARGET_APP) {
+                snprintf(view->status_text, sizeof(view->status_text), "正在下载系统更新…");
+            } else {
+                snprintf(view->status_text, sizeof(view->status_text), "正在更新%s",
+                         ota_target_name(state->target));
+            }
+            lv_label_set_text_static(view->status_label, view->status_text);
+            if (state->update_total > 1) {
+                snprintf(view->step_text, sizeof(view->step_text), "第 %u 项，共 %u 项",
+                         state->update_index, state->update_total);
+                lv_label_set_text_static(view->step_label, view->step_text);
+                lv_obj_clear_flag(view->step_label, LV_OBJ_FLAG_HIDDEN);
+            }
         }
 
         /* 百分比仅表示当前资源已处理的字节，100% 后仍要等待更新结果。 */
         if (state->bytes_total > 0) {
             uint32_t percent = state->bytes_processed >= state->bytes_total ? 100 :
                 (uint32_t)((uint64_t)state->bytes_processed * 100 / state->bytes_total);
-            lv_bar_set_value(view->progress_bar, percent, LV_ANIM_OFF);
-            lv_obj_clear_flag(view->progress_bar, LV_OBJ_FLAG_HIDDEN);
-            if (percent == 100) {
-                lv_obj_set_style_text_font(view->progress_label, &lv_font_chinese_16, 0);
-                lv_label_set_text_static(view->progress_label, "正在完成更新…");
-            } else {
-                snprintf(view->progress_text, sizeof(view->progress_text), "%u%%", percent);
-                lv_label_set_text_static(view->progress_label, view->progress_text);
+            if (layout_changed || percent != view->previous_percent ||
+                lv_obj_has_flag(view->progress_bar, LV_OBJ_FLAG_HIDDEN)) {
+                lv_bar_set_value(view->progress_bar, percent, LV_ANIM_OFF);
+                lv_obj_clear_flag(view->progress_bar, LV_OBJ_FLAG_HIDDEN);
+                if (percent == 100) {
+                    lv_label_set_text_static(view->progress_label, "正在完成更新…");
+                } else {
+                    snprintf(view->progress_text, sizeof(view->progress_text), "%u%%", percent);
+                    lv_label_set_text_static(view->progress_label, view->progress_text);
+                }
             }
+            view->previous_percent = percent;
         } else {
             if (state->bytes_processed >= 1024U * 1024U) {
                 uint32_t whole = state->bytes_processed / (1024U * 1024U);
@@ -396,20 +353,28 @@ void lisa_ui_ota_view_update(lv_obj_t *obj, const ota_state_t *state)
         }
 
         /* 起步阶段不猜剩余时间；资源切换时 bytes_processed=0 会清除旧 ETA。 */
+        uint32_t eta_min = 0;
         if (state->bytes_total > state->bytes_processed &&
             state->bytes_processed >= 16384 && state->elapsed_ms >= 3000) {
             uint64_t remaining_ms = (uint64_t)(state->bytes_total - state->bytes_processed) *
                                     state->elapsed_ms / state->bytes_processed;
-            uint32_t eta_min = (uint32_t)((remaining_ms + 59999) / 60000);
-            if (eta_min <= 1) {
+            eta_min = (uint32_t)((remaining_ms + 59999) / 60000);
+            if (eta_min == 0) {
+                eta_min = 1;
+            }
+        }
+        if (layout_changed || eta_min != view->previous_eta_min) {
+            if (eta_min == 0) {
+                lv_label_set_text_static(view->eta_label, "请保持设备开机");
+            } else if (eta_min == 1) {
                 snprintf(view->eta_text, sizeof(view->eta_text), "本项预计不到 1 分钟\n请保持设备开机");
+                lv_label_set_text_static(view->eta_label, view->eta_text);
             } else {
                 snprintf(view->eta_text, sizeof(view->eta_text), "本项预计约 %u 分钟\n请保持设备开机", eta_min);
+                lv_label_set_text_static(view->eta_label, view->eta_text);
             }
-            lv_label_set_text_static(view->eta_label, view->eta_text);
-        } else {
-            lv_label_set_text_static(view->eta_label, "请保持设备开机");
         }
+        view->previous_eta_min = eta_min;
         break;
     }
     case OTA_STATE_SUCCESSED:
@@ -449,4 +414,8 @@ void lisa_ui_ota_view_update(lv_obj_t *obj, const ota_state_t *state)
     default:
         break;
     }
+    view->previous_state = state->state;
+    view->previous_target = state->target;
+    view->previous_index = state->update_index;
+    view->previous_total = state->update_total;
 }

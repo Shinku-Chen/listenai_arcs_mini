@@ -16,6 +16,7 @@ zh-CN:
   recognizing: 识别中
   camera unavailable: 相机暂不可用
   recognition error: 识别出现错误
+  recognition timeout: 识别超时，请重试
   Please speak: 请说话
   cancel: 取消
   delete: 删除

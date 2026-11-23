@@ -77,11 +77,29 @@ description: 烧录 ARCS 固件到开发板时使用。用户提到 /flash、烧
 - `<res-dir>` 是下文命令中的占位符，执行前替换为所选资源目录；`build/` 同样替换为本次核对过的构建目录。
 - 分区地址和镜像路径以所选目录的 `partition_table.json` 为准；相对路径以该资源目录为基准解析。开发 Boot 是临时覆盖项，常规 Boot 从分区表的 boot 项确定。
 - 确认本次涉及的镜像均存在，记录开发 Boot 和恢复 Boot 的路径；缺少对应板型镜像时停止写入，不借用其它板型文件。
-- 下文 ADB 示例以 Mini 为例；Mini3 将 `-S res/arcs-mini` 改为 `-S res/arcs-mini3`，并按需通过 `-B` 指定构建目录。
+- 历史上只有 `arcs_mini` 时可以直接使用默认的 `res/arcs-mini`；加入 Mini3 后，必须根据目标设备板型选择对应资源目录。下文 ADB 示例以 Mini 为例，Mini3 将 `-S res/arcs-mini` 改为 `-S res/arcs-mini3`，并按需通过 `-B` 指定 `build-mini3`。
+
+### 1b. 开发烧录前关闭云端应用 OTA（ADB / 串口共用，必须）
+
+在目标设备仍运行正常固件、尚未进入 recovery / ROM Boot 模式时，先关闭云端应用更新，防止本地开发固件被云端 OTA 覆盖：
+
+```bash
+adb -s <serial> shell "kv set int user.disable_app_update 1"
+adb -s <serial> shell "kv get int user.disable_app_update"
+```
+
+- `<serial>` 必须是步骤 1 已确定的目标设备；只有唯一设备时才可省略 `-s`。批量烧录时逐台设置并回读。
+- ADB 不支持 one-shot 命令时进入交互 shell 执行；使用串口 shell 时执行相同的 `kv set int user.disable_app_update 1` 和 `kv get int user.disable_app_update`。
+- 检查设备 shell 的实际回执，确认回读值为 `1` 后再进入烧录模式；不能仅凭 ADB 进程退出码判断成功。
+- 若设备已处于 recovery、死机或没有可用 shell，不得声称 OTA 已关闭。可恢复正常业务 shell 时先恢复并设置；救砖必须先写入恢复镜像时，保持设备断网，恢复 shell 后立即设置并回读，再联网进行功能验证。无法隔离网络或无法回读时停止普通开发烧录流程并报告阻塞。
+- 会擦除或覆盖 KV 的烧录操作同样须保持设备断网，写入后重新设置并确认值为 `1`，再恢复网络。
+- 烧录后在业务 shell 可用时再次回读，并在最终回复中明确告知开发者：`user.disable_app_update=1` 已设置并保留，云端应用 OTA 已关闭；需要恢复时执行 `kv set int user.disable_app_update 0` 并回读确认。未经用户要求，不自动重新开启。
 
 ### 2a. 默认：ADB 整包烧录（推荐）
 
 使用仓库根目录的 ADB 烧录脚本，`tools/adb` 只存放内置 ADB 工具。脚本支持单设备和多设备烧录：
+
+只有 `arcs_mini` 目标可以沿用下面的默认资源目录；Mini3 必须将所有命令中的 `res/arcs-mini` 替换为 `res/arcs-mini3`。脚本会自动根据正常设备的 `product/model/device` 板型信息校验资源目录，但不会自动选择 `-S` 参数；匹配失败会在进入 recovery 前停止烧录。
 
 ```bash
 # 默认模式：烧录 ap/tone/wake_word/emoji/respak/app（不烧 boot）
@@ -268,6 +286,8 @@ Windows: COM3, COM4 等
 ### 6. 执行前后汇总
 
 执行前简短列出：烧录方式、目标 app 与设备、写入的文件与分区/地址、触发整包烧录的依据（如适用）。串口烧录时还要汇总开发 Boot 写入、日志检查、原 Boot 恢复和用户验证通知四个闭环步骤。
+
+所有烧录方式完成后都必须汇总关闭云端应用 OTA 的执行与回读结果，并提醒该设置保留在设备上；无法确认时如实说明原因，不得报告已关闭。
 
 ## 禁止事项
 

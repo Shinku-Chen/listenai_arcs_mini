@@ -72,6 +72,14 @@ static void music_resume_timer_cb(TimerHandle_t xTimer)
         return;
     }
 
+    /* The timer may already be queued when a higher-priority intent (for
+     * example ALARM) preempts MUSIC and stops it.  Do not resume underneath
+     * that intent; on_resumed will schedule a fresh timer when it exits. */
+    if (voice_intent_top() != INTENT_MUSIC) {
+        LOGI("MUSIC resume timer: higher-priority intent active, skip");
+        return;
+    }
+
     if (s_user_paused) {
         LOGI("MUSIC resume timer: user paused, skip");
         return;
@@ -83,8 +91,18 @@ static void music_resume_timer_cb(TimerHandle_t xTimer)
         return;
     }
     if (state == APP_PLAYER_STATE_IDLE) {
+        if (voice_intent_top() != INTENT_MUSIC) {
+            LOGI("MUSIC resume timer: higher-priority intent active, skip");
+            return;
+        }
         LOGI("MUSIC resume timer: player idle, init from current track");
         music_intent_play_current();
+        return;
+    }
+    /* Recheck immediately before touching the player.  A higher-priority
+     * intent may have been pushed after the first snapshot above. */
+    if (voice_intent_top() != INTENT_MUSIC) {
+        LOGI("MUSIC resume timer: higher-priority intent active, skip");
         return;
     }
     LOGI("MUSIC resume timer: resume music");
@@ -131,6 +149,10 @@ static void music_intent_on_exit(void)
 {
     s_user_paused = false;
     xTimerStop(s_resume_timer, 0);
+    if (miniapp_is_active()) {
+        /* The miniapp audio worker serializes decoder takeover/cleanup. */
+        return;
+    }
     if (app_player_get_state(music_player) == APP_PLAYER_STATE_IDLE) {
         LOGI("MUSIC on_exit: already idle, skip");
         return;

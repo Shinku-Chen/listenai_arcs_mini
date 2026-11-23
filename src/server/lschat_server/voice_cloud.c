@@ -1154,6 +1154,7 @@ static void lsc_event_cb(lsc_event_e evt, void *data, uint32_t size, void *usr)
         g_cloud_connecting = 0;
         g_cloud_auth_failed = 0;
         g_cloud_device_unbound = 0;
+        sys_network_report_cloud_result(true);
         voice_msg_pub(VOICE_MSG_CLOUD_CONNECTED, NULL, 0);
     } break;
     case LSC_DISCONNECTED: {
@@ -1164,13 +1165,14 @@ static void lsc_event_cb(lsc_event_e evt, void *data, uint32_t size, void *usr)
         g_wait_wakeup_tone = 0;
         voice_pcm_send_disable();
         xStreamBufferReset(g_record_stream_buffer);
-        voice_msg_pub(VOICE_MSG_CLOUD_DISCONNECTED, NULL, 0);
+        sys_network_report_cloud_result(false);
         if (was_connected && !g_cloud_auth_failed) {
             /* 已连通后掉线，先视作互联网不可达，并立即触发一次 STNP 复检 */
             sys_network_report_probe_result(false);
             extern int network_probe_start(void);
             network_probe_start();
         }
+        voice_msg_pub(VOICE_MSG_CLOUD_DISCONNECTED, NULL, 0);
         /* 断线时轮换 DNS */
         s_disconn_cnt++;
         if(s_disconn_cnt > 3){

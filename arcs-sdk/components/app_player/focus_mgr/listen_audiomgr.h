@@ -2,6 +2,7 @@
 #define __LISTENAI_AUDIOMGR_H__
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #define MAX_PLAYER_COUNT  8
 #define MAX_CAPTURE_COUNT 8
@@ -19,9 +20,22 @@ typedef struct focus_channel_s {
     int capture_count;                     // 抢占列表长度
     focus_state_e state;                   // 当前焦点状态
     void (*on_focus_change)(focus_state_e state, int by_which_id, void *user_data);  // 焦点变化回调
+    void (*on_focus_change_revision)(focus_state_e state, int by_which_id, void *user_data, uint32_t revision);
     void *user_data;                       // 回调用户数据
     bool registered;                       // 是否已注册
+    uint32_t revision;                     // 焦点变化代次，过滤延迟通知
 } focus_channel_t;
+
+/* A release changes at most the departing channel and the promoted channel.
+ * Commit under the player's operation lock; dispatch only after unlocking. */
+typedef struct {
+    struct {
+        int id, by_which_id;
+        focus_state_e state;
+        uint32_t revision;
+    } events[2];
+    unsigned count;
+} listen_audiomgr_notifications_t;
 
 /**
  * @brief 焦点管理器结构体
@@ -65,6 +79,13 @@ int listen_audiomgr_register_channel(listen_audiomgr_t *handle,
                                      void (*on_focus_change)(focus_state_e, int, void *),
                                      void *user_data);
 
+/* Revision-aware consumers validate again under their decoder/action lock.
+ * The legacy callback remains available for notification-only consumers. */
+int listen_audiomgr_register_channel_revision(listen_audiomgr_t *handle, int id, const char *name, int priority,
+                                             int *capture_ids, int capture_count,
+                                             void (*callback)(focus_state_e, int, void *, uint32_t), void *user_data);
+bool listen_audiomgr_is_current(listen_audiomgr_t *handle, int id, focus_state_e state, uint32_t revision);
+
 /**
  * @brief 请求焦点
  * @param handle 焦点管理器句柄
@@ -78,6 +99,10 @@ void listen_audiomgr_acquire_channel(listen_audiomgr_t *handle, int id);
  * @param id 通道ID
  */
 void listen_audiomgr_release_channel(listen_audiomgr_t *handle, int id);
+void listen_audiomgr_release_channel_deferred(listen_audiomgr_t *handle, int id,
+                                             listen_audiomgr_notifications_t *notifications);
+void listen_audiomgr_dispatch(listen_audiomgr_t *handle,
+                              const listen_audiomgr_notifications_t *notifications);
 
 /**
  * @brief 获取通道名称（用于日志）

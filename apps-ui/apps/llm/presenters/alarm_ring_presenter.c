@@ -256,13 +256,13 @@ static void update_alarm_ring_ui(struct alarm_ring_nav_scr_data *scr_data)
                 // 有snooze且还有剩余次数，显示"稍后提醒"hint
                 scr_data->snooze_enabled = true;
                 scr_data->snooze_remaining_count = (uint8_t)remaining;
-                alarm_ring_view_set_hint(scr_data->view, "单击: 稍后提醒\n长按: 关闭闹钟");
+                alarm_ring_view_set_hint(scr_data->view, "单击：稍后提醒\n长按：关闭闹钟");
                 LISA_UI_LOGI("Alarm ring UI - snooze enabled, remaining %d times", remaining);
             } else {
                 // 没有snooze或已达到最大次数，显示"关闭闹钟"hint
                 scr_data->snooze_enabled = false;
                 scr_data->snooze_remaining_count = 0;
-                alarm_ring_view_set_hint(scr_data->view, "单击: 关闭闹钟");
+                alarm_ring_view_set_hint(scr_data->view, "单击：关闭闹钟");
                 LISA_UI_LOGI("Alarm ring UI - snooze disabled or last snooze");
             }
 

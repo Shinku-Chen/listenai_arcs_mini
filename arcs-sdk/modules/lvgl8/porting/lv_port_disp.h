@@ -37,6 +37,9 @@ extern "C" {
  **********************/
 /* Initialize low level display driver */
 void lv_port_disp_init(lisa_device_t *display_dev);
+lv_color_t *lv_port_disp_get_framebuffer(void);
+uint32_t lv_port_disp_get_width(void);
+uint32_t lv_port_disp_get_height(void);
 
 lisa_device_t *lv_port_get_display_device(void);
 

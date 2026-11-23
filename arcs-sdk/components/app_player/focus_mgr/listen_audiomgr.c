@@ -6,6 +6,8 @@
 #include "listen_audiomgr.h"
 #include "lisa_mem.h"
 #include "lisa_log.h"
+#include "FreeRTOS.h"
+#include "task.h"
 
 static const char *s_state_names[] = {
     [FOREGROUND] = "FOREGROUND",
@@ -127,6 +129,29 @@ static focus_channel_t *_get_channel_by_id(listen_audiomgr_t *handle, int id)
     return NULL;
 }
 
+int listen_audiomgr_register_channel_revision(listen_audiomgr_t *handle, int id, const char *name, int priority,
+                                             int *capture_ids, int capture_count,
+                                             void (*callback)(focus_state_e, int, void *, uint32_t), void *user_data)
+{
+    int ret = listen_audiomgr_register_channel(handle, id, name, priority, capture_ids, capture_count, NULL, user_data);
+    if (ret == 0) {
+        _get_channel_by_id(handle, id)->on_focus_change_revision = callback;
+    }
+    return ret;
+}
+
+bool listen_audiomgr_is_current(listen_audiomgr_t *handle, int id, focus_state_e state, uint32_t revision)
+{
+    if (!handle) {
+        return false;
+    }
+    taskENTER_CRITICAL();
+    focus_channel_t *channel = _get_channel_by_id(handle, id);
+    bool current = channel && channel->revision == revision && channel->state == state;
+    taskEXIT_CRITICAL();
+    return current;
+}
+
 /**
  * @brief 检查 requester 是否可以抢占 target
  */
@@ -147,7 +172,8 @@ static bool _can_capture(focus_channel_t *requester, focus_channel_t *target)
 /**
  * @brief 设置通道焦点状态
  */
-static void _set_channel_focus(listen_audiomgr_t *handle, int id, focus_state_e state, int by_which_id)
+static void _commit_channel_focus(listen_audiomgr_t *handle, int id, focus_state_e state, int by_which_id,
+                                 listen_audiomgr_notifications_t *notifications)
 {
     focus_channel_t *channel = _get_channel_by_id(handle, id);
     if (channel == NULL) {
@@ -173,17 +199,49 @@ static void _set_channel_focus(listen_audiomgr_t *handle, int id, focus_state_e 
     }
 
     channel->state = state;
+    channel->revision++;
+    unsigned n = notifications->count++;
+    notifications->events[n].id = id;
+    notifications->events[n].by_which_id = by_which_id;
+    notifications->events[n].state = state;
+    notifications->events[n].revision = channel->revision;
+}
 
-    // 获取触发焦点变化的通道名称（仅用于日志）
-    const char *by_which_name = listen_audiomgr_get_channel_name(handle, by_which_id);
-
-    LISA_LOGI(TAG, "Channel focus: id=%d, state=%s, by_which=%s",
-              id, listen_audiomgr_get_state_name(state), by_which_name);
-
-    // 调用回调，传递 by_which_id
-    if (channel->on_focus_change != NULL) {
-        channel->on_focus_change(state, by_which_id, channel->user_data);
+void listen_audiomgr_dispatch(listen_audiomgr_t *handle,
+                              const listen_audiomgr_notifications_t *notifications)
+{
+    if (!handle || !notifications) {
+        return;
     }
+    for (unsigned i = 0; i < notifications->count; ++i) {
+        int id = notifications->events[i].id;
+        focus_channel_t *channel = _get_channel_by_id(handle, id);
+        taskENTER_CRITICAL();
+        bool current = channel && channel->revision == notifications->events[i].revision;
+        taskEXIT_CRITICAL();
+        if (current && (channel->on_focus_change || channel->on_focus_change_revision)) {
+            LISA_LOGI(TAG, "Channel focus: id=%d, state=%s, by_which=%s", id,
+                      listen_audiomgr_get_state_name(notifications->events[i].state),
+                      listen_audiomgr_get_channel_name(handle, notifications->events[i].by_which_id));
+            if (channel->on_focus_change_revision) {
+                channel->on_focus_change_revision(notifications->events[i].state,
+                                                  notifications->events[i].by_which_id,
+                                                  channel->user_data, notifications->events[i].revision);
+            } else {
+                channel->on_focus_change(notifications->events[i].state,
+                                         notifications->events[i].by_which_id, channel->user_data);
+            }
+        }
+    }
+}
+
+static void _set_channel_focus(listen_audiomgr_t *handle, int id, focus_state_e state, int by_which_id)
+{
+    listen_audiomgr_notifications_t notifications = {0};
+    taskENTER_CRITICAL();
+    _commit_channel_focus(handle, id, state, by_which_id, &notifications);
+    taskEXIT_CRITICAL();
+    listen_audiomgr_dispatch(handle, &notifications);
 }
 
 void listen_audiomgr_acquire_channel(listen_audiomgr_t *handle, int id)
@@ -260,6 +318,18 @@ void listen_audiomgr_acquire_channel(listen_audiomgr_t *handle, int id)
 
 void listen_audiomgr_release_channel(listen_audiomgr_t *handle, int id)
 {
+    listen_audiomgr_notifications_t notifications = {0};
+    listen_audiomgr_release_channel_deferred(handle, id, &notifications);
+    listen_audiomgr_dispatch(handle, &notifications);
+}
+
+void listen_audiomgr_release_channel_deferred(listen_audiomgr_t *handle, int id,
+                                             listen_audiomgr_notifications_t *notifications)
+{
+    if (!notifications) {
+        return;
+    }
+    notifications->count = 0;
     if (handle == NULL) {
         LISA_LOGE(TAG, "handle is NULL");
         return;
@@ -267,16 +337,18 @@ void listen_audiomgr_release_channel(listen_audiomgr_t *handle, int id)
 
     LISA_LOGI(TAG, "Channel release: id=%d", id);
 
+    taskENTER_CRITICAL();
     focus_channel_t *channel = _get_channel_by_id(handle, id);
     focus_state_e prev_state = channel ? channel->state : FOCUS_NONE;
 
     // 设置释放的通道为NONE
-    _set_channel_focus(handle, id, FOCUS_NONE, id);
+    _commit_channel_focus(handle, id, FOCUS_NONE, id, notifications);
 
     // 如果无前景但有背景，背景升为前景
     if (prev_state == FOREGROUND && handle->foreground_id < 0 && handle->background_id >= 0) {
-        _set_channel_focus(handle, handle->background_id, FOREGROUND, id);
+        _commit_channel_focus(handle, handle->background_id, FOREGROUND, id, notifications);
     }
+    taskEXIT_CRITICAL();
 }
 
 focus_state_e listen_audiomgr_get_channel_state(listen_audiomgr_t *handle, int id)

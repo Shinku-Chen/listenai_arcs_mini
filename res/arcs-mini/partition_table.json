@@ -58,7 +58,13 @@
         {
             "name": "kv",
             "addr": "0xF00000",
-            "size": 1048576,
+            "size": 786432,
+            "tags": []
+        },
+        {
+            "name": "miniapp",
+            "addr": "0xFC0000",
+            "size": 262144,
             "tags": []
         }
     ],

@@ -14,7 +14,6 @@
 #include "lisa_log.h"
 
 #include "acomp_logger.h"
-#include "acomp_wakeup.h"
 #include "app_tone.h"
 #include "app_wakeup.h"
 #include "battery/battery.h"
@@ -69,21 +68,11 @@ struct power_policy_context {
     bool warning_waiting;
     bool countdown_active;
     bool runtime_suspended;
+    bool tone_active;
     bool initialized;
 };
 
 static struct power_policy_context s_policy;
-
-static int power_policy_set_vad_gate(bool enabled)
-{
-    int ret = acomp_wakeup_set_vad_gate_enabled(enabled ? 1U : 0U);
-
-    if (ret != 0) {
-        LISA_LOGW(TAG, "Standby VAD gate switch failed: enabled=%u ret=%d",
-                  (unsigned int)enabled, ret);
-    }
-    return ret;
-}
 
 static const char *power_policy_state_name(service_power_policy_state_t state)
 {
@@ -137,12 +126,14 @@ int service_power_policy_set_runtime_suspended(bool suspended)
     }
 
     if (suspended) {
-        LISA_LOGI(TAG, "Runtime suspend: audio begin");
-        step_ret = app_wakeup_audio_standby_suspend();
-        LISA_LOGI(TAG, "Runtime suspend: audio end ret=%d", step_ret);
-        if (step_ret != 0) {
-            LISA_LOGW(TAG, "Audio hibernate suspend reported: %d", step_ret);
-            ret = step_ret;
+        if (!s_policy.tone_active) {
+            LISA_LOGI(TAG, "Runtime suspend: audio begin");
+            step_ret = app_wakeup_audio_standby_suspend();
+            LISA_LOGI(TAG, "Runtime suspend: audio end ret=%d", step_ret);
+            if (step_ret != 0) {
+                LISA_LOGW(TAG, "Audio hibernate suspend reported: %d", step_ret);
+                ret = step_ret;
+            }
         }
 
 #if CONFIG_ACOMP_LOGGER
@@ -154,13 +145,6 @@ int service_power_policy_set_runtime_suspended(bool suspended)
             }
         }
 #endif
-
-        if (service_power_policy_get_state() == VOICE_MSG_POWER_POLICY_STATE_HIBERNATE) {
-            step_ret = power_policy_set_vad_gate(true);
-            if (step_ret != 0 && ret == 0) {
-                ret = step_ret;
-            }
-        }
 
 #if CONFIG_WIFI
         step_ret = sys_wifi_set_standby_power_save(true);
@@ -188,11 +172,6 @@ int service_power_policy_set_runtime_suspended(bool suspended)
         xSemaphoreGive(s_policy.runtime_lock);
         LISA_LOGI(TAG, "Runtime hibernate active: audio/logger/battery reduced, WiFi DTIM power-save, core 150 MHz");
         return ret;
-    }
-
-    step_ret = power_policy_set_vad_gate(false);
-    if (step_ret != 0) {
-        ret = step_ret;
     }
 
     LISA_LOGI(TAG, "Runtime resume: core clock begin");
@@ -240,6 +219,30 @@ int service_power_policy_set_runtime_suspended(bool suspended)
     s_policy.runtime_suspended = false;
     xSemaphoreGive(s_policy.runtime_lock);
     LISA_LOGI(TAG, "Runtime hibernate exited: core/audio/network monitoring restored");
+    return ret;
+}
+
+int service_power_policy_set_tone_active(bool active)
+{
+    int ret = 0;
+
+    if (s_policy.runtime_lock == NULL) {
+        return 0;
+    }
+
+    xSemaphoreTake(s_policy.runtime_lock, portMAX_DELAY);
+    if (active != s_policy.tone_active) {
+        if (active && s_policy.runtime_suspended) {
+            ret = app_wakeup_audio_standby_resume();
+        } else if (!active && s_policy.runtime_suspended &&
+                   service_power_policy_get_state() == VOICE_MSG_POWER_POLICY_STATE_HIBERNATE) {
+            ret = app_wakeup_audio_standby_suspend();
+        }
+        if (ret == 0 || !active) {
+            s_policy.tone_active = active;
+        }
+    }
+    xSemaphoreGive(s_policy.runtime_lock);
     return ret;
 }
 

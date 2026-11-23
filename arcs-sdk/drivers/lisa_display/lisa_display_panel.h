@@ -33,7 +33,9 @@ typedef struct lisa_display_panel {
     void *init_params;
     size_t init_params_len;
 
+#ifdef CONFIG_LISA_DISPLAY_SOFTWARE_ROTATE
     void *rotate_ctx;            /**< 旋转上下文指针（由 panel_rotate_init 绑定）*/
+#endif
 } lisa_display_panel_t;
 
 typedef struct {
@@ -69,7 +71,18 @@ typedef struct lisa_display_panel_driver {
 
     int (*set_orientation)(lisa_display_panel_t *panel, lisa_display_orientation_t orientation);
 
+    bool hardware_rotation;     /**< 驱动通过面板地址控制器处理方向，无需软件旋转。 */
+
 } lisa_display_panel_driver_t;
+
+static inline bool panel_has_hardware_rotation(const lisa_display_panel_t *panel)
+{
+    if (!panel || !panel->panel_dev || !panel->panel_dev->api) {
+        return false;
+    }
+    const lisa_display_panel_driver_t *driver = panel->panel_dev->api;
+    return driver->hardware_rotation;
+}
 
 /**
  * @brief 发送命令和关联的数据
@@ -108,12 +121,15 @@ int panel_draw_pixels(lisa_display_panel_t *panel, uint32_t cmd, uint16_t cmd_bi
 int panel_set_backlight_brightness(lisa_display_backlight_t *backlight, uint8_t brightness);
 
 /**
- * @brief 初始化旋转上下文
+ * @brief 为不支持原生旋转的面板初始化软件旋转上下文
  *
  * @param panel Panel 实例
+ * @param display_inst 物理显示实例编号，用于选择独立旋转资源
  * @return 0 成功, <0 失败
  */
-int panel_rotate_init(lisa_display_panel_t *panel);
+#ifdef CONFIG_LISA_DISPLAY_SOFTWARE_ROTATE
+int panel_rotate_init(lisa_display_panel_t *panel, uint8_t display_inst);
+#endif
 
 /**
  * @brief 设置复位引脚电平

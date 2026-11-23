@@ -23,6 +23,9 @@ bool service_power_policy_handle_function_click(void);
 /* Suspend or restore the non-UI consumers used by deep hibernate. */
 int service_power_policy_set_runtime_suspended(bool suspended);
 
+/* Keep a notification audible while the display remains in hibernate. */
+int service_power_policy_set_tone_active(bool active);
+
 /* Keep the foreground miniapp out of idle/hibernate, preserving the existing
  * inactive-time, external-power and battery conditions for auto shutdown. */
 void service_power_policy_set_miniapp_active(bool active);

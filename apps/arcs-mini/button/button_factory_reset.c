@@ -15,6 +15,9 @@
 #include "voice_player/tone_control/voice_player_tone.h"
 
 #include "button_factory_reset.h"
+#ifdef CONFIG_MINIAPP
+#include "miniapp_store.h"
+#endif
 
 #define FACTORY_RESET_TONE_POLL_MS 20U
 #define FACTORY_RESET_TONE_WAIT_MS 10000U
@@ -37,6 +40,12 @@ void button_factory_reset(void)
     const char *tone_url;
 
     LOGI("factory reset running...");
+#ifdef CONFIG_MINIAPP
+    if (miniapp_store_clear() != 0) {
+        LISA_LOGE(TAG, "Failed to erase stored miniapp; factory reset aborted");
+        return;
+    }
+#endif
     if (lisa_kv_clear() != 0) {
         LISA_LOGW(TAG, "Failed to clear KV storage");
     }

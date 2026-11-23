@@ -1,0 +1,10 @@
+# builders.yaml
+
+default: cmake
+
+builders:
+  cmake:
+    commands:
+      - "cmake -B {output_path} -G Ninja -S {target_path}"
+      - "cmake --build {output_path}"
+    log_file: "build.log"

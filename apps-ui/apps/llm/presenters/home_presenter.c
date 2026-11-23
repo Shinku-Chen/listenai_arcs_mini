@@ -23,6 +23,7 @@
 #include "model_sd_music_sync.h"
 #include "voice_cloud.h"
 #include "display/lv_img_net_loader.h"
+#include "miniapp.h"
 
 #ifdef LISA_UI_PLATFORM_ARCS
 #include "app_datas.h"
@@ -33,7 +34,6 @@
 #endif
 
 #define HOME_IDLE_BRIGHTNESS      30U
-#define HOME_HIBERNATE_BRIGHTNESS 0U
 
 /* MCP emoji loop 段最少播放时长，低于此时间不允许切换其他表情 */
 #define MCP_EMOJI_MIN_LOOP_MS 3000
@@ -603,7 +603,6 @@ static void home_enter_hibernate(struct home_nav_scr_data *scr_data)
     scr_data->standby_sleep_active = 1;
 
     home_stop_emoji_display(scr_data);
-    model_common_brightness_set_temp(HOME_HIBERNATE_BRIGHTNESS);
     model_common_display_set_blanked(true);
     camera_ret = model_camera_suspend();
     if (camera_ret != 0) {
@@ -1076,7 +1075,7 @@ static void model_voice_on_battery_query(void *arg, uint8_t level, uint8_t statu
 
     camera_preview_hide(scr_data);
     lisa_ui_llm_primary_img_hint_hide(scr_data->view);
-    lisa_ui_llm_primary_finger_hint_hide(scr_data->view);
+    lisa_ui_llm_primary_button_hint_hide(scr_data->view);
     lisa_ui_llm_primary_query_img_show(scr_data->view, query_icon);
 
     scr_data->battery_query_timer = lv_timer_create(battery_query_timer_cb, 5000, scr_data);
@@ -1273,7 +1272,7 @@ static void model_voice_on_image_rec_failed(void *arg)
         return;
     }
 
-    LISA_UI_LOGW("voice photo: cloud recognition finished without result");
+    LISA_UI_LOGW("voice photo: recognition/upload failed, clearing pending UI");
     scr_data->camera_preview_result_pending = 0;
     home_camera_preview_uploading_clear(scr_data);
     voice_msg_pub(VOICE_MSG_APP_CAMERA_PREVIEW_EXIT, NULL, 0);
@@ -2697,7 +2696,7 @@ static int home_play_emoji_anim(struct home_nav_scr_data *d, const char *emoji_n
     }
 
     if (!lisa_ui_anim_ext_config_has_enough_heap(anim_config, &heap_check)) {
-        LISA_UI_LOGW("Skip emoji [%s]: invalid resource or not enough LVGL heap, need_single=%u, largest=%u, "
+        LISA_UI_LOGW("Skip emoji [%s]: invalid resource or not enough decode heap, need_single=%u, largest=%u, "
                      "need_free=%u, free=%u",
                      emoji_name, (unsigned)heap_check.need_single, (unsigned)heap_check.largest_free,
                      (unsigned)heap_check.need_free, (unsigned)heap_check.free_size);
@@ -2786,7 +2785,7 @@ static void show_oneshot_emoji_once(struct home_nav_scr_data *d, const char *emo
     }
 
     if (!lisa_ui_anim_ext_config_has_enough_heap(&one_shot_anim, &heap_check)) {
-        LISA_UI_LOGW("Skip oneshot emoji [%s]: invalid resource or not enough LVGL heap, need_single=%u, "
+        LISA_UI_LOGW("Skip oneshot emoji [%s]: invalid resource or not enough decode heap, need_single=%u, "
                      "largest=%u, need_free=%u, free=%u",
                      emoji_name, (unsigned)heap_check.need_single, (unsigned)heap_check.largest_free,
                      (unsigned)heap_check.need_free, (unsigned)heap_check.free_size);
@@ -2964,7 +2963,13 @@ static int home_nav_scr_pause(const struct lisa_ui_nav_scr *scr, void *data)
         home_stop_emoji_display(scr_data);
     }
     if (scr_data && scr_data->view) {
-        lv_obj_add_flag(scr_data->view, LV_OBJ_FLAG_HIDDEN);
+        if (miniapp_ui_status_bar_enabled()) {
+            /* API 6 mini-apps keep the home status bar visible while their
+             * content is laid out below it. Older apps remain full-screen. */
+            lv_obj_clear_flag(scr_data->view, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(scr_data->view, LV_OBJ_FLAG_HIDDEN);
+        }
     }
 
     if (scr_data && scr_data->network_status_timer) {
@@ -3037,6 +3042,10 @@ static int home_nav_scr_close(const struct lisa_ui_nav_scr *scr, void *data)
         if (scr_data->camera_preview_countdown_timer != NULL) {
             lv_timer_del(scr_data->camera_preview_countdown_timer);
             scr_data->camera_preview_countdown_timer = NULL;
+        }
+        if (scr_data->photo_result_timeout_timer != NULL) {
+            lv_timer_del(scr_data->photo_result_timeout_timer);
+            scr_data->photo_result_timeout_timer = NULL;
         }
         if (scr_data->battery_query_timer != NULL) {
             lv_timer_del(scr_data->battery_query_timer);

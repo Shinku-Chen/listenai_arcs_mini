@@ -19,6 +19,9 @@
 #include "voice_msg.h"
 #include "service_button.h"
 #include "miniapp.h"
+#ifdef CONFIG_MINIAPP
+#include "miniapp_ai.h"
+#endif
 #include "alarm_ring.h"
 #include "service_sd_music.h"
 
@@ -38,7 +41,15 @@ static void miniapp_hold_timeout(TimerHandle_t timer)
 {
     (void)timer;
     if (s_miniapp_press_active && miniapp_is_active() && !alarm_ring_is_active()) {
-        (void)miniapp_exit();
+        /* A camera preview owns the function key while it is active.  Route
+         * the reserved hold through the miniapp camera path so it cancels
+         * the request and restores the app canvas.  The generic three-second
+         * hold still exits an app that has no active camera request. */
+        if (miniapp_ai_camera_active()) {
+            (void)miniapp_button_long_hold("function");
+        } else {
+            (void)miniapp_exit();
+        }
     }
 }
 #endif
@@ -135,7 +146,7 @@ static void publish_button_event(uint8_t btn_id, lisa_btn_event_t action, bool f
             }
             if (action == LISA_BTN_PRESS_SHORT_UP) {
                 action = LISA_BTN_PRESS_CLICK;
-            } else if (from_gpio || action != LISA_BTN_PRESS_CLICK) {
+            } else if (action != LISA_BTN_PRESS_LONG_HOLD && (from_gpio || action != LISA_BTN_PRESS_CLICK)) {
                 /* GPIO 的 CLICK 是延迟汇总事件；鼠标的 CLICK 已是独立点击。 */
                 return;
             }

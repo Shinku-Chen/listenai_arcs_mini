@@ -625,6 +625,9 @@ int alarm_sync_from_cloud(void)
 	int cloud_count = cJSON_GetArraySize(data);
 	LISA_LOGI(TAG, "syncing alarms: local=%d, cloud=%d", local_count, cloud_count);
 
+	// 已过期的单次闹钟不再落盘，避免历史记录占满 KV 后才被初始化清除。
+	int64_t now_ts = alarm_time_get_network_timestamp();
+
 	// 遍历云端闹钟列表
 	cJSON *item = NULL;
 	cJSON_ArrayForEach(item, data) {
@@ -632,6 +635,16 @@ int alarm_sync_from_cloud(void)
 		if (alarm_parse_cloud_object(item, &cloud_alarm) != 0) {
 			LISA_LOGW(TAG, "failed to parse cloud alarm, skipping");
 			continue;
+		}
+
+		if (now_ts >= 0 && cloud_alarm.trigger.type == ALARM_TRIG_ONCE &&
+		    cloud_alarm.trigger.year != 0) {
+			uint64_t timestamp = alarm_time_obj_to_timestamp(&cloud_alarm);
+			if (timestamp > 0 && timestamp <= (uint64_t)now_ts) {
+				LISA_LOGI(TAG, "skipping expired once alarm from cloud, cloud_id=%llu",
+				          (unsigned long long)cloud_alarm.cloud_id);
+				continue;
+			}
 		}
 
 		// 查找本地是否有相同 cloud_id 的闹钟

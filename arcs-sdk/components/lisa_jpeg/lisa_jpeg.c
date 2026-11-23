@@ -1,5 +1,7 @@
 #include "lisa_jpeg.h"
 #include "sysheap.h"
+#include "esp_heap_caps.h"
+#include <errno.h>
 
 
 #define CSK_JPEG_GPDMA_ADDR_ALIGNMENT                   32       /* gpdma addr alignment requirements about psram */
@@ -82,6 +84,21 @@ static uint32_t s_pix_buf_cache_size = 0;
 /* Reusable line buffer for gray pixel build */
 static uint8_t *s_gray_line_buf = NULL;
 static uint32_t s_gray_line_buf_size = 0;
+
+
+/* Caller must serialize this with all codec operations and wait for DMA to stop. */
+void lisa_jpeg_decoder_release_cache(void)
+{
+    free(s_ecs_buf_cache);
+    s_ecs_buf_cache = NULL;
+    s_ecs_buf_cache_size = 0;
+    free(s_pix_buf_cache);
+    s_pix_buf_cache = NULL;
+    s_pix_buf_cache_size = 0;
+    free(s_gray_line_buf);
+    s_gray_line_buf = NULL;
+    s_gray_line_buf_size = 0;
+}
 
 /* JPEG GPDMA accesses the PSRAM-backed camera/output path. Keep the temporary
  * encoder buffers in the explicit PSRAM heap so they do not consume the small
@@ -851,17 +868,19 @@ uint32_t jpeg_encoder_mcu_extract_gray(const uint8_t *in_buf, uint8_t **mcu_buf,
     uint16_t padding_v = jpeg_enc_cfg->img_height_align - jpeg_enc_cfg->img_height;
 
     /* Allocate memory for lines buffer */
-    if (NULL == (band = (uint8_t *)psram_malloc_align(4, jpeg_enc_cfg->sampling_v*jpeg_enc_cfg->img_width_align)))
+    if (NULL == (band = (uint8_t *)heap_caps_aligned_alloc_try(
+            4, jpeg_enc_cfg->sampling_v * jpeg_enc_cfg->img_width_align, MALLOC_CAP_DEFAULT | MALLOC_CAP_SPIRAM)))
     {
         CLOGD("[%s:%d]malloc failed:size=%u", __func__, __LINE__);
-        return CSK_DRIVER_ERROR;
+        return (uint32_t)-ENOMEM;
     }
 
-    if (NULL == (mcu_data_ori = (uint8_t*)psram_malloc_align(4, jpeg_enc_cfg->pixel_size + CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1)))
+    if (NULL == (mcu_data_ori = (uint8_t*)heap_caps_aligned_alloc_try(
+            4, jpeg_enc_cfg->pixel_size + CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1, MALLOC_CAP_DEFAULT | MALLOC_CAP_SPIRAM)))
     {
         psram_free(band);
         CLOGD("[%s:%d]malloc failed:size=%u", __func__, __LINE__, jpeg_enc_cfg->pixel_size);
-        return CSK_DRIVER_ERROR;
+        return (uint32_t)-ENOMEM;
     }
     mcu_data = (uint8_t*)(((size_t)mcu_data_ori + CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1) & ~(CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1));
     memset(mcu_data, 0, jpeg_enc_cfg->pixel_size);
@@ -944,17 +963,19 @@ uint32_t jpeg_encoder_mcu_extract_rgb(const uint8_t *in_buf, uint8_t **mcu_buf, 
     uint16_t padding_v = jpeg_enc_cfg->img_height_align - jpeg_enc_cfg->img_height;
 
     /* Allocate memory for lines buffer */
-    if (NULL == (band = (uint8_t *)psram_malloc_align(4, jpeg_enc_cfg->sampling_v*linesize)))
+    if (NULL == (band = (uint8_t *)heap_caps_aligned_alloc_try(
+            4, jpeg_enc_cfg->sampling_v * linesize, MALLOC_CAP_DEFAULT | MALLOC_CAP_SPIRAM)))
     {
         CLOGD("[%s:%d]malloc failed:size=%u", __func__, __LINE__);
-        return CSK_DRIVER_ERROR;
+        return (uint32_t)-ENOMEM;
     }
 
-    if (NULL == (mcu_data_ori = (uint8_t*)psram_malloc_align(4, jpeg_enc_cfg->pixel_size + CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1)))
+    if (NULL == (mcu_data_ori = (uint8_t*)heap_caps_aligned_alloc_try(
+            4, jpeg_enc_cfg->pixel_size + CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1, MALLOC_CAP_DEFAULT | MALLOC_CAP_SPIRAM)))
     {
         psram_free(band);
         CLOGD("[%s:%d]malloc failed:size=%u", __func__, __LINE__, jpeg_enc_cfg->pixel_size);
-        return CSK_DRIVER_ERROR;
+        return (uint32_t)-ENOMEM;
     }
     mcu_data = (uint8_t*)(((size_t)mcu_data_ori + CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1) & ~(CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1));
     memset(mcu_data, 0, jpeg_enc_cfg->pixel_size);
@@ -1109,10 +1130,11 @@ uint32_t jpeg_encoder_mcu_extract_yuv(const uint8_t *in_buf, uint8_t **mcu_buf, 
     uint32_t block_offset = (jpeg_enc_cfg->img_width - jpeg_enc_cfg->sampling_h)*pixel_bw;
     uint16_t padding_v = jpeg_enc_cfg->img_height_align - jpeg_enc_cfg->img_height;
 
-    if (NULL == (mcu_data_ori = (uint8_t*)psram_malloc_align(4, jpeg_enc_cfg->pixel_size + CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1)))
+    if (NULL == (mcu_data_ori = (uint8_t*)heap_caps_aligned_alloc_try(
+            4, jpeg_enc_cfg->pixel_size + CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1, MALLOC_CAP_DEFAULT | MALLOC_CAP_SPIRAM)))
     {
         CLOGD("[%s:%d]malloc failed:size=%u", __func__, __LINE__, jpeg_enc_cfg->pixel_size);
-        return CSK_DRIVER_ERROR;
+        return (uint32_t)-ENOMEM;
     }
     mcu_data = (uint8_t*)(((size_t)mcu_data_ori + CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1) & ~(CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1));
     memset(mcu_data, 0, jpeg_enc_cfg->pixel_size);
@@ -1308,9 +1330,10 @@ uint32_t lisa_jpeg_encoder_bounded(void *in_buf, void *out_buf, uint32_t capacit
         capacity - ecs_offset >= ecs_capacity) {
         ecs_output_buffer = (uint8_t *)ecs_addr;
     } else {
-        if (NULL == (ecs_output_buffer_ori = (uint8_t*)malloc(ecs_len + CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1))) {
+        if (NULL == (ecs_output_buffer_ori = (uint8_t*)heap_caps_aligned_alloc_try(
+                4, ecs_len + CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1, MALLOC_CAP_DEFAULT))) {
             CLOGD("[%s:%d]malloc ecs_output_buffer failed:size=%u", __func__, __LINE__, ecs_len);
-            ret = CSK_DRIVER_ERROR;
+            ret = -ENOMEM;
             goto error1;
         }
         ecs_output_buffer = (uint8_t*)(((size_t)ecs_output_buffer_ori + CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1) & ~(CSK_JPEG_GPDMA_ADDR_ALIGNMENT - 1));
@@ -1537,7 +1560,7 @@ uint32_t jpeg_decoder_pixel_build_gray(const uint8_t *in_buf, uint8_t *out_buf, 
             free(s_gray_line_buf);
             s_gray_line_buf = NULL;
             s_gray_line_buf_size = 0;
-            block_buf_ptr = (uint8_t *)malloc(need);
+            block_buf_ptr = (uint8_t *)heap_caps_aligned_alloc_try(4, need, MALLOC_CAP_DEFAULT);
             if (NULL == block_buf_ptr) {
                 CLOG("[%s:%d]malloc failed:size=%u", __func__, __LINE__, need);
                 return CSK_DRIVER_ERROR;
@@ -1876,10 +1899,10 @@ uint32_t jpeg_decoder_parse_jpg(const uint8_t *in_buf, uint32_t in_size, uint8_t
             free(s_ecs_buf_cache);
             s_ecs_buf_cache = NULL;
             s_ecs_buf_cache_size = 0;
-            ecs_data_ori = (uint8_t*)malloc(need);
+            ecs_data_ori = (uint8_t*)heap_caps_aligned_alloc_try(4, need, MALLOC_CAP_DEFAULT);
             if (NULL == ecs_data_ori) {
                 CLOGD("[%s:%d]malloc failed:size=%u", __func__, __LINE__, need);
-                return CSK_DRIVER_ERROR;
+                return (uint32_t)-ENOMEM;
             }
             s_ecs_buf_cache = ecs_data_ori;
             s_ecs_buf_cache_size = need;
@@ -2232,11 +2255,11 @@ uint32_t jpeg_decoder(const uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf,
             free(s_pix_buf_cache);
             s_pix_buf_cache = NULL;
             s_pix_buf_cache_size = 0;
-            pix_output_buffer_ori = (uint8_t*)malloc(need);
+            pix_output_buffer_ori = (uint8_t*)heap_caps_aligned_alloc_try(4, need, MALLOC_CAP_DEFAULT);
             if (NULL == pix_output_buffer_ori) {
                 CLOGD("[%s:%d]malloc pix_output_buffer failed:size=%u", __func__, __LINE__, jpeg_dec_cfg.pixel_size);
                 t_dma_prep_ms = SysTick_Time() - t0;
-                ret = CSK_DRIVER_ERROR;
+                ret = -ENOMEM;
                 goto error1;
             }
             s_pix_buf_cache = pix_output_buffer_ori;

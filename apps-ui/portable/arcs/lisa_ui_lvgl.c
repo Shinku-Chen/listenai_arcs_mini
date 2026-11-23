@@ -25,8 +25,6 @@ extern void lvgl_task_cpu_percent_peroid500ms(void);
 #endif
 // #include "app_display.h"
 
-#define TAG "view_main"
-
 #define LISA_KV_KEY_LANGUAGE "user.locale"
 
 static bool s_lvgl_handler_suspended;

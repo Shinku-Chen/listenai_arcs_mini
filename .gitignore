@@ -15,3 +15,31 @@ listenai-dev-tools/
 tmp/
 *.log
 apps/factorytest/config.yaml
+
+# Generated report deliverables
+/outputs/
+
+# GitLab exposes these generated reports at the artifact root.
+/report.html
+/测试结果.xlsx
+/junit.xml
+/results.json
+/preflight.json
+/inputs-verified.json
+/cloud-baseline.json
+/cloud-restored.json
+/ota-cleaned.json
+
+# Python runtime caches
+__pycache__/
+*.py[cod]
+
+# Hosted review inputs, receipts and diagnostic artifacts.
+/agent-input.zip
+/agent-manifest.json
+/agent-submission.json
+/agent-results.zip
+/agent-validated.json
+/agent-output/
+/agent-report/
+/agent-diagnostics/

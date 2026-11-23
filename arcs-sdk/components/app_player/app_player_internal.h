@@ -58,6 +58,7 @@ typedef struct callback_event {
     app_player_event_t event;       /**< 事件类型 */
     struct callback_event *next;    /**< 链表指针 */
     uint32_t request_tag;
+    uint32_t request_serial;
 } callback_event_t;
 
 /**
@@ -69,6 +70,9 @@ typedef struct {
     SemaphoreHandle_t lock;         /**< 队列锁 */
     lisa_semaphore_t *sem;          /**< 队列信号量 */
     bool running;                   /**< 线程运行标志 */
+    bool pause_cleanup_pending;     /**< 不分配内存的暂停失败清理请求 */
+    uint32_t pause_cleanup_serial;
+    uint32_t pause_cleanup_tag;
 } callback_queue_t;
 
 /**
@@ -123,6 +127,7 @@ struct app_player_s {
     app_player_focus_behavior_t behavior; /**< 焦点行为配置 */
     bool paused_by_focus;           /**< 是否因焦点策略而暂停 */
     bool user_initiated_stop;       /**< 用户主动调用stop/pause标志(用于跳过焦点策略) */
+    bool defer_focus_release;       /**< 同步控制的焦点通知在 operation_lock 外执行 */
     app_player_focus_state_t last_focus_state; /**< 上一次焦点状态 */
     char *pending_url;              /**< 待播放URL（焦点被抢占时保存） */
     uint32_t pending_throw_time;    /**< 待播放的throw_time参数 */
@@ -130,8 +135,10 @@ struct app_player_s {
     const volatile uint32_t *play_cancel_token;
     uint32_t play_request_tag;
     uint32_t callback_request_tag;
+    uint32_t callback_request_serial;
     SemaphoreHandle_t cancel_lock;
     bool cancel_requested;
+    uint32_t request_serial;        /**< 内部播放代次，包括没有外部 tag 的系统播放 */
 };
 
 /**
@@ -140,6 +147,8 @@ struct app_player_s {
  * @param event 事件类型
  */
 void __enqueue_callback_event(app_player_t *player, app_player_event_t event);
+/* Called with core_lock held; never waits for decoder shutdown. */
+void __app_player_schedule_pause_cleanup(app_player_t *player);
 
 bool __app_player_play_cancelled(const app_player_t *player);
 bool __app_player_play_cancelled_locked(const app_player_t *player);

@@ -218,6 +218,13 @@ int app_player_play_ex(app_player_t *player, const app_player_play_opt_t *opt);
 /** @brief Return the request tag of the callback currently being dispatched. */
 uint32_t app_player_get_callback_request_tag(app_player_t *player);
 
+/** Consume the current callback only while it still belongs to this request.
+ * Call from this player's event callback. The handler runs under the recursive
+ * operation lock; it may operate on this player and post asynchronous messages,
+ * but must not wait for another player or a synchronous bus reply. */
+bool app_player_handle_current_callback(app_player_t *player, app_player_event_t event,
+                                        app_player_event_cb_t handler, void *user_data);
+
 /** @brief Cancel a pending/current play request before it reaches playback. */
 int app_player_cancel_pending(app_player_t *player);
 
@@ -230,6 +237,12 @@ int app_player_cancel_pending(app_player_t *player);
  */
 int app_player_stop(app_player_t *player);
 
+/** Stop only if the current request was explicitly cancelled or its cancel
+ * token expired. The check and decoder stop are serialized with new plays.
+ * Returns APP_PLAYER_OK without stopping a new request or an idle player.
+ * May wait for an in-flight operation; call from a cleanup worker. */
+int app_player_stop_cancelled(app_player_t *player);
+
 /**
  * @brief   暂停播放（同步）
  * @param   player 播放器实例
@@ -238,6 +251,9 @@ int app_player_stop(app_player_t *player);
  * @note    同步接口，等待暂停完成后返回
  */
 int app_player_pause(app_player_t *player);
+/** Control only the matching, uncancelled URL request; checked under operation_lock. */
+int app_player_pause_request(app_player_t *player, const volatile uint32_t *token, uint32_t tag);
+int app_player_resume_request(app_player_t *player, const volatile uint32_t *token, uint32_t tag);
 
 /**
  * @brief   恢复播放（同步）
@@ -289,6 +305,11 @@ int app_player_seek(app_player_t *player, uint32_t seek_ms);
  * @return  播放器状态
  */
 app_player_state_t app_player_get_state(app_player_t *player);
+
+/** Nonblocking queries for event handlers. Return APP_PLAYER_ERR_TIMEOUT when
+ * an operation owns the player; the output is unchanged on failure. */
+int app_player_try_get_state(app_player_t *player, app_player_state_t *state);
+int app_player_try_get_position(app_player_t *player, uint32_t *position);
 
 /**
  * @brief   获取当前播放位置

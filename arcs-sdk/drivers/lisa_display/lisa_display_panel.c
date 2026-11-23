@@ -16,8 +16,10 @@
 #define LOG_TAG "lisa_display_panel"
 #include <lisa_log.h>
 
+#ifdef CONFIG_LISA_DISPLAY_SOFTWARE_ROTATE
 static int panel_send_data_with_sram_rotate(lisa_display_panel_t *panel, uint16_t x, uint16_t y, uint16_t w, uint16_t h, const void *bitmap);
 static int panel_send_data_with_sram_rotate_180(lisa_display_panel_t *panel, uint16_t w, uint16_t h, const void *bitmap);
+#endif
 
 static inline void reverse_buffer_bytes(uint8_t *buf, int start, int end)
 {
@@ -75,6 +77,13 @@ int panel_draw_pixels(lisa_display_panel_t *panel, uint32_t cmd, uint16_t cmd_bi
         return LISA_DEVICE_ERR_NOT_READY;
     }
 
+#ifndef CONFIG_LISA_DISPLAY_SOFTWARE_ROTATE
+    if (!panel_has_hardware_rotation(panel) &&
+        panel->caps.orientation != LISA_DISPLAY_ORIENTATION_0) {
+        return LISA_DEVICE_ERR_NOT_SUPPORT;
+    }
+#endif
+
     if (panel->bus_mutex) {
         lisa_mutex_lock(panel->bus_mutex, -1);
     }
@@ -98,14 +107,18 @@ int panel_draw_pixels(lisa_display_panel_t *panel, uint32_t cmd, uint16_t cmd_bi
         return ret;
     }
 
-    if (panel->caps.orientation == LISA_DISPLAY_ORIENTATION_180) {
+#ifdef CONFIG_LISA_DISPLAY_SOFTWARE_ROTATE
+    if (!panel_has_hardware_rotation(panel) && panel->caps.orientation == LISA_DISPLAY_ORIENTATION_180) {
         ret = panel_send_data_with_sram_rotate_180(panel, w, h, pixels);
     }
-    else if (panel->caps.orientation == LISA_DISPLAY_ORIENTATION_90 ||
-        panel->caps.orientation == LISA_DISPLAY_ORIENTATION_270) {
+    else if (!panel_has_hardware_rotation(panel) &&
+        (panel->caps.orientation == LISA_DISPLAY_ORIENTATION_90 ||
+         panel->caps.orientation == LISA_DISPLAY_ORIENTATION_270)) {
         ret = panel_send_data_with_sram_rotate(panel, x, y, w, h, pixels);
     }
-    else {
+    else
+#endif
+    {
         ret = bus_api->write_pixels(panel->bus_dev, pixels, (size_t)w * h * 2);
         if (ret != LISA_DEVICE_OK) {
             bus_api->transfer_control(panel->bus_dev, false);
@@ -216,28 +229,30 @@ void panel_set_mem_area(lisa_display_panel_t *panel, lisa_display_panel_mem_area
         return;
     }
 
-    if (panel->caps.orientation == LISA_DISPLAY_ORIENTATION_90) {
-        new_x = area->panel_w - (area->y + area->h);
-        new_y = area->x;
-        new_w = area->h;
-        new_h = area->w;
-    } else if (panel->caps.orientation == LISA_DISPLAY_ORIENTATION_180) {
-        new_x = area->panel_w - area->x - area->w;
-        new_y = area->panel_h - area->y - area->h;
-        new_w = area->w;
-        new_h = area->h;
-    } else if (panel->caps.orientation == LISA_DISPLAY_ORIENTATION_270) {
-        new_x = area->y;
-        new_y = area->panel_h - area->x - area->w;
-        new_w = area->h;
-        new_h = area->w;
+    new_x = area->x;
+    new_y = area->y;
+    new_w = area->w;
+    new_h = area->h;
+#ifdef CONFIG_LISA_DISPLAY_SOFTWARE_ROTATE
+    if (!panel_has_hardware_rotation(panel)) {
+        if (panel->caps.orientation == LISA_DISPLAY_ORIENTATION_90) {
+            new_x = area->panel_w - (area->y + area->h);
+            new_y = area->x;
+            new_w = area->h;
+            new_h = area->w;
+        } else if (panel->caps.orientation == LISA_DISPLAY_ORIENTATION_180) {
+            new_x = area->panel_w - area->x - area->w;
+            new_y = area->panel_h - area->y - area->h;
+            new_w = area->w;
+            new_h = area->h;
+        } else if (panel->caps.orientation == LISA_DISPLAY_ORIENTATION_270) {
+            new_x = area->y;
+            new_y = area->panel_h - area->x - area->w;
+            new_w = area->h;
+            new_h = area->w;
+        }
     }
-    else {
-        new_x = area->x;
-        new_y = area->y;
-        new_w = area->w;
-        new_h = area->h;
-    }
+#endif
 
     new_x += area->x_offset;
     new_y += area->y_offset;
@@ -252,6 +267,8 @@ void panel_set_mem_area(lisa_display_panel_t *panel, lisa_display_panel_mem_area
     y[2] = ((new_y + new_h - 1) >> 8);
     y[3] = ((new_y + new_h - 1) & 0xff);
 }
+
+#ifdef CONFIG_LISA_DISPLAY_SOFTWARE_ROTATE
 
 #ifndef CONFIG_ROTATE_BUF_MAX_HEIGHT
 #define ROTATE_BUF_MAX_HEIGHT 16
@@ -312,22 +329,16 @@ static void rotate_dma_drv_event(uint32_t event_info, uint32_t xfer_bytes, uint3
 #endif
 
 
-int panel_rotate_init(lisa_display_panel_t *panel)
+int panel_rotate_init(lisa_display_panel_t *panel, uint8_t display_inst)
 {
+    if (panel_has_hardware_rotation(panel)) {
+        return LISA_DEVICE_OK;
+    }
 #if CONFIG_LISA_DISPLAY_DUAL_INDEPENDENT_ROTATE
-    /* 确定实例 ID：查找此 panel 在私有数组中的位置 */
-    int inst = -1;
-    if (panel == arcs_display_priv0.panel) {
-        inst = 0;
-    }
-#ifdef CONFIG_LISA_DUAL_DISPLAY
-    else if (panel == arcs_display_priv1.panel) {
-        inst = 1;
-    }
-#endif
+    uint8_t inst = display_inst;
 
-    if (inst < 0) {
-        LISA_LOGE(LOG_TAG, "Panel instance not found for rotate init");
+    if (inst >= sizeof(g_rotate_ctx) / sizeof(g_rotate_ctx[0])) {
+        LISA_LOGE(LOG_TAG, "Invalid rotate display instance: %u", inst);
         return LISA_DEVICE_ERR_INVALID;
     }
 
@@ -349,9 +360,8 @@ int panel_rotate_init(lisa_display_panel_t *panel)
         g_rotate_ctx[inst].dma_llp_lists = (inst == 0) ? g_dma_llp_lists_0 : g_dma_llp_lists_1;
         g_rotate_ctx[inst].dma_channel = (inst == 0) ? CONFIG_LISA_DISPLAY_CPDMA_CH : CONFIG_LISA_DISPLAY_CPDMA_CH_1;
 
-        if (inst == 0) {
-            dma_initialize();
-        }
+        /* Display 0 may use native rotation and never initialize DMA. */
+        dma_initialize();
 
         dma_channel_reserve(g_rotate_ctx[inst].dma_channel, rotate_dma_drv_event,
                             (uint32_t)(&g_rotate_ctx[inst]), DMA_CACHE_SYNC_AUTO);
@@ -361,9 +371,9 @@ int panel_rotate_init(lisa_display_panel_t *panel)
     }
 
     panel->rotate_ctx = &g_rotate_ctx[inst];
-    s_inst_counter++;
 
 #else
+    (void)display_inst;
     if (!g_rotate_ctx_initialized[0]) {
         g_rotate_ctx[0].rotate_mutex = lisa_mutex_create();
         if (!g_rotate_ctx[0].rotate_mutex) {
@@ -671,3 +681,5 @@ static int panel_send_data_with_sram_rotate(lisa_display_panel_t *panel, uint16_
 
     return LISA_DEVICE_OK;
 }
+
+#endif /* CONFIG_LISA_DISPLAY_SOFTWARE_ROTATE */

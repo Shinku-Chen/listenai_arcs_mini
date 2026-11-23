@@ -21,6 +21,12 @@ typedef struct {
     uint32_t default_delay;
     lv_timer_t *timer;
     int32_t loop;
+    uint32_t next_frame_tick;
+    uint32_t timeline_version;
+    lv_timer_t *decode_timer;
+    void *decode_pending;
+    void *decode_displayed;
+    bool decode_retry;
     uint8_t playing : 1;
 } lisa_ui_anim_t;
 

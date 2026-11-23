@@ -605,8 +605,10 @@ err_exit:
 
 static int lisa_websocket_nopoll_send_recv_proc(lisa_ws_t *ins)
 {
-    uint32_t last_pong_time_ms = lisa_os_get_tick_ms();
+    uint32_t ping_sent_time_ms = 0;
+    bool pong_pending = false;
     ins->last_ping_sent_ms = 0;
+    ins->ping_pong_lost_cnt = 0;
 
     while (1) {
         int err;
@@ -635,39 +637,30 @@ static int lisa_websocket_nopoll_send_recv_proc(lisa_ws_t *ins)
         lisa_websocket_msg_recv_proc(ins, ins->nopoll_conn);
 
 #if CONFIG_NOPOLL_DELIVER_PONG_FRAME_ENABLED
-        /* websocket ping pong check — 硬速率限制 + 忽略 send_ping 返回值 */
+        /* Keep one outstanding PING so a new send cannot postpone its timeout. */
         uint32_t now_ms = lisa_os_get_tick_ms();
-        if ((now_ms - ins->last_ping_sent_ms) >= ins->pong_max_time_ms) {
+        if (!pong_pending && (now_ms - ins->last_ping_sent_ms) >= ins->pong_max_time_ms) {
             (void)nopoll_conn_send_ping(ins->nopoll_conn);
-            ins->last_ping_sent_ms = now_ms;
-            /*
-             * 发 ping 时重置 pong 计时器：让 pong 超时从 ping 发送时刻算起而不是
-             * 从上一个 pong 算起，给对端 pong_max_time_ms 的时间来回复。
-             *
-             * 仅在上周期没有丢 pong 时（lost_cnt == 0）才重置，避免对端已经
-             * 无响应时无限推迟超时。
-             */
-            if (ins->ping_pong_lost_cnt == 0) {
-                last_pong_time_ms = now_ms;
-            }
+            ping_sent_time_ms = lisa_os_get_tick_ms();
+            ins->last_ping_sent_ms = ping_sent_time_ms;
+            pong_pending = true;
         }
         err = lisa_semaphore_take(ins->pong_sem, 0);
         if (err == 0) {
-            last_pong_time_ms = lisa_os_get_tick_ms();
+            pong_pending = false;
             ins->ping_pong_lost_cnt = 0;
-        } else {
-            if ((lisa_os_get_tick_ms() - last_pong_time_ms) >= (ins->pong_max_time_ms + send_cost_time)) {
-                LISA_NLOGE("recv websocket pong msg timeout, curr:%lu, last:%lu, "
-                           "timeout:%lu, send cost time:%d, lost cnt:%d",
-                           (unsigned long)(uint32_t)lisa_os_get_tick_ms(),
-                           (unsigned long)last_pong_time_ms,
-                           (unsigned long)ins->pong_max_time_ms, send_cost_time,
-                           ins->ping_pong_lost_cnt);
-                last_pong_time_ms = lisa_os_get_tick_ms();
-                if (++ins->ping_pong_lost_cnt >= WS_PINGPONG_RETRY_CNT) {
-                    ins->ping_pong_lost_cnt = 0;
-                    break;
-                }
+        } else if (pong_pending &&
+                   (lisa_os_get_tick_ms() - ping_sent_time_ms) >= (ins->pong_max_time_ms + send_cost_time)) {
+            LISA_NLOGE("recv websocket pong msg timeout, curr:%lu, last:%lu, "
+                       "timeout:%lu, send cost time:%d, lost cnt:%d",
+                       (unsigned long)(uint32_t)lisa_os_get_tick_ms(),
+                       (unsigned long)ping_sent_time_ms,
+                       (unsigned long)ins->pong_max_time_ms, send_cost_time,
+                       ins->ping_pong_lost_cnt);
+            pong_pending = false;
+            if (++ins->ping_pong_lost_cnt >= WS_PINGPONG_RETRY_CNT) {
+                ins->ping_pong_lost_cnt = 0;
+                break;
             }
         }
 #endif

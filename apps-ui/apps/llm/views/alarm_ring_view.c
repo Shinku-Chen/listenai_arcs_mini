@@ -7,9 +7,7 @@
 #include "lisa_ui.h"
 #include "lisa_ui_assets.h"
 #include "lisa_ui_fonts.h"
-#ifdef CONFIG_BOARD_ARCS_MINI3
-#include "lisa_ui_llm_primary.h"
-#endif
+#include "lisa_ui_button_hint.h"
 #include <stdio.h>
 
 #define TAG "alarm_ring_view"
@@ -20,7 +18,6 @@
 
 /* 声明闹钟PNG图标 */
 LV_IMG_DECLARE(icons_Icon_alarm_png);
-LV_IMG_DECLARE(icons_icon_finger_png);
 
 typedef struct {
     lv_obj_t obj;
@@ -28,9 +25,7 @@ typedef struct {
     lv_obj_t *time_label;
     lv_obj_t *date_label;
     lv_obj_t *text_label;
-    lv_obj_t *finger_icon;
-    lv_obj_t *hint_label;
-    lv_obj_t *power_key_hint;
+    lv_obj_t *button_hint;
     lv_obj_t *ring_icon;
     lv_obj_t *stop_btn;
     lv_obj_t *toast_obj;
@@ -286,35 +281,8 @@ static void alarm_ring_view_constructor(const lv_obj_class_t *class_p, lv_obj_t 
 
     lv_obj_add_flag(view->stop_btn, LV_OBJ_FLAG_HIDDEN);
 
-    /* 创建手指图标 - 紧靠屏幕左下角 */
-    view->finger_icon = lv_img_create(obj);
-    if (!view->finger_icon) {
-        LISA_UI_LOGE("Failed to create finger icon");
-        return;
-    }
-    lv_img_set_src(view->finger_icon, &icons_icon_finger_png);
-    lv_obj_align(view->finger_icon, LV_ALIGN_BOTTOM_LEFT, 0, -10);
-#ifdef CONFIG_BOARD_ARCS_MINI3
-    lv_obj_add_flag(view->finger_icon, LV_OBJ_FLAG_HIDDEN);
-#endif
-
-#ifdef CONFIG_BOARD_ARCS_MINI3
-    view->power_key_hint = lisa_ui_llm_primary_power_key_hint_create(obj);
-#endif
-
-    /* 创建提示文本 - 在手指图标右侧 */
-    view->hint_label = lv_label_create(obj);
-    if (!view->hint_label) {
-        LISA_UI_LOGE("Failed to create hint label");
-        return;
-    }
-    lv_label_set_text(view->hint_label, "单击: 稍后提醒\n长按: 关闭闹钟");
-    lv_obj_set_style_text_color(view->hint_label, lv_color_white(), LV_PART_MAIN);
-    lv_obj_set_style_text_font(view->hint_label, &lv_font_chinese_16, LV_PART_MAIN);
-    lv_obj_set_style_text_align(view->hint_label, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
-    lv_obj_set_width(view->hint_label, LV_PCT(80));
-    lv_label_set_long_mode(view->hint_label, LV_LABEL_LONG_WRAP);
-    lv_obj_align_to(view->hint_label, view->finger_icon, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
+    view->button_hint = lisa_ui_button_hint_create(obj);
+    lisa_ui_button_hint_show(view->button_hint, "单击：稍后提醒\n长按：关闭闹钟");
 
     view->toast_obj = lv_obj_create(obj);
     if (!view->toast_obj) {
@@ -440,11 +408,11 @@ void alarm_ring_view_set_hint(lv_obj_t *obj, const char *hint)
     if (!obj || !hint) return;
 
     alarm_ring_view_t *view = (alarm_ring_view_t *)obj;
-    if (!view || !view->hint_label) {
+    if (!view || !view->button_hint) {
         return;
     }
 
-    lv_label_set_text(view->hint_label, hint);
+    lisa_ui_button_hint_show(view->button_hint, hint);
 }
 
 void alarm_ring_view_show_toast(lv_obj_t *obj, const char *text)

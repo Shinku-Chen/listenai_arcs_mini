@@ -32,6 +32,11 @@ lisa_device_t *lv_display_device = NULL;
 /* Display buffers */
 static lv_disp_draw_buf_t disp_buf;
 static lv_color_t *buf_1;
+static uint32_t disp_width;
+static uint32_t disp_height;
+lv_color_t *lv_port_disp_get_framebuffer(void) { return buf_1; }
+uint32_t lv_port_disp_get_width(void) { return disp_width; }
+uint32_t lv_port_disp_get_height(void) { return disp_height; }
 
 #if CONFIG_LV_DOUBLE_VDB
 #include "FreeRTOS.h"
@@ -176,6 +181,8 @@ void lv_port_disp_init(lisa_device_t *display_dev)
     }
 
     lisa_display_get_capabilities(lv_display_device, &caps);
+    disp_width = caps.width;
+    disp_height = caps.height;
     lisa_display_blanking_on(lv_display_device);
 
     /*-----------------------------
@@ -250,13 +257,21 @@ void lv_port_disp_init(lisa_device_t *display_dev)
 
 #if CONFIG_LV_DRIVER_ROTATE_NORMAL
     disp_drv.rotated = LV_DISP_ROT_NONE;
+#if defined(CONFIG_BOARD_ARCS_MINI3)
+    /* mini3 is physically mounted upside down. Rotate once in the panel
+     * transport while keeping LVGL coordinates upright. */
+    lisa_display_set_orientation(lv_display_device, LISA_DISPLAY_ORIENTATION_180);
+#else
     lisa_display_set_orientation(lv_display_device, LISA_DISPLAY_ORIENTATION_0);
+#endif
 #elif CONFIG_LV_DRIVER_ROTATE_90
     disp_drv.rotated = LV_DISP_ROT_90;
     lisa_display_set_orientation(lv_display_device, LISA_DISPLAY_ORIENTATION_90);
 #elif CONFIG_LV_DRIVER_ROTATE_180
     disp_drv.rotated = LV_DISP_ROT_180;
-    lisa_display_set_orientation(lv_display_device, LISA_DISPLAY_ORIENTATION_180);
+    /* LVGL already rotates the refresh buffer. Keep the panel transport in
+     * native orientation so a partial flush is transformed exactly once. */
+    lisa_display_set_orientation(lv_display_device, LISA_DISPLAY_ORIENTATION_0);
 #elif CONFIG_LV_DRIVER_ROTATE_270
     disp_drv.rotated = LV_DISP_ROT_270;
     lisa_display_set_orientation(lv_display_device, LISA_DISPLAY_ORIENTATION_270);

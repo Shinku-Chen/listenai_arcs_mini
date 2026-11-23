@@ -16,6 +16,9 @@
 #include "tone_control/voice_player_tone.h"
 #include "tone_control/voice_player_wakeup_tone.h"
 
+/* Implemented by the app-level interaction policy. */
+extern bool app_voice_interaction_blocked(void);
+
 /*
  * 唤醒提示音策略：云端可用时随机播放本地唤醒音，否则按网络、鉴权状态
  * 播放对应故障提示音。该模块只消费唤醒消息，不负责唤醒流程本身。
@@ -188,6 +191,11 @@ static void voice_player_wakeup_on_message(void *unused, uint32_t msg_id,
     (void)data;
     (void)len;
     (void)user_data;
+
+    if (app_voice_interaction_blocked()) {
+        LOGI("ignore wakeup tone while voice interaction is blocked");
+        return;
+    }
 
     /* 两类唤醒共享播放策略，仅使用不同的工作模式 bit 做入口门控。 */
     switch (msg_id) {
