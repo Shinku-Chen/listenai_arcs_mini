@@ -78,6 +78,7 @@ menu "PSRAM"
 config MEM_PSRAM_BASE
 	hex "base address"
 	default 0x28000000 if ARCS_AP_CORE
+	default 0x28300000 if BOARD_ARCS_MINI && ARCS_CP_CORE && !BOOT_STANDALONE && (SOC_LS2663 || SOC_LS2683)
 	default 0x28800000 if ARCS_CP_CORE
 	help
 		外部 PSRAM 起始地址，由芯片硬件决定。
@@ -85,11 +86,16 @@ config MEM_PSRAM_BASE
 
 config MEM_PSRAM_SIZE
 	hex "size"
+	default 0x00300000 if BOARD_ARCS_MINI && ARCS_AP_CORE && !BOOT_STANDALONE && (SOC_LS2663 || SOC_LS2683)
+	default 0x00500000 if BOARD_ARCS_MINI && ARCS_CP_CORE && !BOOT_STANDALONE && (SOC_LS2663 || SOC_LS2683)
+	default 0x00800000 if BOARD_ARCS_MINI && !BOOT_STANDALONE && (SOC_LS2664 || SOC_LS2684)
 	default 0x00800000 if !SOC_SERIES_LS26XX
 	help
 		外部 PSRAM 大小。双核分区时可按核心调整。
 		设为 0 表示该核心不使用 PSRAM。
 		选择了 LS26xx 具体型号时，由型号 defconfig 覆盖此默认值。
+		Mini 双核应用默认按 8MB 芯片 AP=3MB/CP=5MB、16MB 芯片
+		AP=8MB/CP=8MB 分区；独立 Boot 保持原有默认值。
 endmenu
 
 menu "Flash"

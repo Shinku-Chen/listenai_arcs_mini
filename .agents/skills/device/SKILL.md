@@ -10,7 +10,7 @@ description: 处理本仓库设备侧适配与配置任务。用户提到硬件�
 - 本技能同时适用于 Claude Code 和 Codex；不要依赖单一客户端专属工具名。
 - 下文 `/xxx` 是触发示例；客户端不支持 slash 命令时，用对应自然语言请求即可。
 - 命令默认从仓库根目录执行；不要硬编码个人机器上的绝对路径。
-- 默认目标为 `apps/arcs-mini` 应用和 `arcs_mini` 板型；如果用户指定其它 app、board 或 `boards/*/overlay.conf`，以用户指定为准。
+- 默认应用为 `apps/arcs-mini`；涉及构建时先按 `build` skill 检查 ADB：唯一在线设备能确定版型时按设备版型构建，否则必须让用户明确指定版型。用户指定其它 app、board 或 `boards/*/overlay.conf` 时，以用户指定为准；ADB 结果与用户指定冲突时先解决冲突。
 - 需要查询云端应用 PID/SID 时，先检查是否安装 `ling`(https://github.com/LISTENAI/ling), 然后使用 `ling app list --json` / `ling app inspect <project_id> --json`查询；本技能只负责编排写入设备。
 
 ## 使用方式
@@ -191,8 +191,10 @@ reboot
 
 ### 7. 构建验证
 
+先加载 `build` skill 并实际执行 `adb devices -l`，根据当次输出检查 ADB 设备版型。唯一在线设备的版型信息完整、一致且可识别时，将 `<board>` 替换为设备版型；没有预期信息、多设备未选定目标或识别失败时，必须让用户指定 `<board>` 后再执行。不得使用默认值或套用示例版型。
+
 ```bash
-./build.sh -S ./apps/arcs-mini -C -DBOARD=arcs_mini
+./build.sh -S ./apps/arcs-mini -C -DBOARD=<board>
 ```
 
 如果使用了应用级 overlay 或用户指定其它构建参数，保留用户参数。

@@ -33,6 +33,8 @@ struct lisa_ws {
     void *user;
     const char *extra_header;
     lisa_queue_t *tx_msg_queue;
+    lisa_mutex_t *tx_lock;
+    bool tx_accepting;
     void (*inter_on_event)(lisa_ws_event_t *event);
     void (*inter_on_data)(lisa_ws_data_t *data);
     lisa_semaphore_t *exiting_sem;
@@ -57,7 +59,28 @@ typedef struct {
     char *m_msg;
     int m_size;
     uint32_t flash_index;
+    lisa_ws_send_complete_t complete;
+    void *complete_user;
 } lisa_ws_msg_t;
+
+static void lisa_websocket_msg_complete(lisa_ws_msg_t *msg, int result)
+{
+    if (msg->m_msg) lisa_mem_free(msg->m_msg);
+    if (msg->complete) msg->complete(result, msg->complete_user);
+}
+
+static void lisa_websocket_tx_discard(lisa_ws_t *ins)
+{
+    /* 清空队列前先关闭入队入口，避免消费者丢弃最后一条消息后，
+     * 又有等待发送完成的请求入队。回调在锁外执行。 */
+    lisa_mutex_lock(ins->tx_lock, LISA_WAIT_FOREVER);
+    ins->tx_accepting = false;
+    lisa_mutex_unlock(ins->tx_lock);
+    lisa_ws_msg_t msg;
+    while (lisa_queue_pop(ins->tx_msg_queue, &msg, sizeof(msg), 0) == LISA_OK) {
+        lisa_websocket_msg_complete(&msg, LISA_WS_COMMON_ERR);
+    }
+}
 
 static void lisa_websocket_thread(void *param);
 
@@ -160,7 +183,10 @@ static void _callback_ws_disconnect(lisa_ws_t *handle)
 static void _callback_ws_connected(lisa_ws_t *handle)
 {
     if (handle) {
+        lisa_mutex_lock(handle->tx_lock, LISA_WAIT_FOREVER);
+        handle->tx_accepting = true;
         handle->ws_conn = true;
+        lisa_mutex_unlock(handle->tx_lock);
         lisa_ws_event_t ws_event;
         ws_event.what = LISA_WS_ON_CONNECTED;
         ws_event.user = handle->user;
@@ -207,6 +233,8 @@ lisa_ws_t *lisa_ws_init(lisa_ws_request_t *req)
         LISA_NLOGE("create tx queue failed!");
         goto err_exit;
     }
+    handle->tx_lock = lisa_mutex_create();
+    if (handle->tx_lock == NULL) goto err_exit;
 
     handle->exiting_sem = lisa_semaphore_create(1);
     if (handle->exiting_sem == NULL) {
@@ -243,6 +271,7 @@ lisa_ws_t *lisa_ws_init(lisa_ws_request_t *req)
     return handle;
 
 err_exit:
+    if (handle->tx_lock) lisa_mutex_delete(handle->tx_lock);
     if (handle->tx_msg_queue) {
         lisa_queue_delete(handle->tx_msg_queue);
     }
@@ -513,8 +542,8 @@ static int lisa_websocket_msg_send_proc(lisa_ws_t *ins, noPollConn *nopoll_conn)
 
     int err = lisa_queue_pop(ins->tx_msg_queue, &msg, sizeof(lisa_ws_msg_t), 20);
     if (err == 0 && msg.m_msg != NULL) {
-        lisa_websocket_msg_send(nopoll_conn, &msg);
-        lisa_mem_free(msg.m_msg);
+        err = lisa_websocket_msg_send(nopoll_conn, &msg);
+        lisa_websocket_msg_complete(&msg, err == 0 ? LISA_WS_OK : LISA_WS_COMMON_ERR);
     }
 
     return 0;
@@ -668,14 +697,7 @@ static int lisa_websocket_nopoll_send_recv_proc(lisa_ws_t *ins)
 
     LISA_NLOGI("websocket send recv process exiting...");
 
-    /* drop all msg */
-    lisa_ws_msg_t msg;
-    while (lisa_queue_pop(ins->tx_msg_queue, &msg, sizeof(lisa_ws_msg_t), 0) == LISA_OK) {
-        if (msg.m_msg != NULL) {
-            lisa_mem_free(msg.m_msg);
-        }
-        memset(&msg, 0, sizeof(lisa_ws_msg_t));
-    }
+    lisa_websocket_tx_discard(ins);
 
     // TODO: Maybe thread delete by lisa_ws_cleanup, nopoll_conn will mem leak
     /* release nopoll conn */
@@ -782,7 +804,8 @@ lisa_ws_err_e lisa_ws_disconnect(lisa_ws_t *ins)
     return LISA_WS_OK;
 }
 
-static int lisa_websocket_msg_send_to_thread(lisa_ws_t *ins, int type, const char *msg, uint32_t len)
+static int lisa_websocket_msg_enqueue(lisa_ws_t *ins, int type, const char *msg, uint32_t len,
+                                      lisa_ws_send_complete_t complete, void *user)
 {
     if (ins == NULL || !ins->ws_conn) {
         return LISA_WS_COMMON_ERR;
@@ -791,6 +814,8 @@ static int lisa_websocket_msg_send_to_thread(lisa_ws_t *ins, int type, const cha
     lisa_ws_msg_t chunk = {0};
     chunk.m_size = len;
     chunk.m_type = type;
+    chunk.complete = complete;
+    chunk.complete_user = user;
     chunk.m_msg = lisa_mem_alloc(len + 1);
     if (chunk.m_msg == NULL) {
         LISA_NLOGE("send txt malloc failed!");
@@ -799,7 +824,10 @@ static int lisa_websocket_msg_send_to_thread(lisa_ws_t *ins, int type, const cha
     memcpy(chunk.m_msg, msg, len);
     chunk.m_msg[len] = 0;
 
-    lisa_err_t st = lisa_queue_push(ins->tx_msg_queue, &chunk, sizeof(lisa_ws_msg_t), 0);
+    lisa_mutex_lock(ins->tx_lock, LISA_WAIT_FOREVER);
+    lisa_err_t st = ins->ws_conn && ins->tx_accepting ?
+        lisa_queue_push(ins->tx_msg_queue, &chunk, sizeof(lisa_ws_msg_t), 0) : LISA_WS_COMMON_ERR;
+    lisa_mutex_unlock(ins->tx_lock);
     if (st != LISA_OK) {
         lisa_mem_free(chunk.m_msg);
         LISA_NLOGE("send txt failed! ret: %d", st);
@@ -815,7 +843,7 @@ lisa_ws_err_e lisa_ws_send_text(lisa_ws_t *ins, const uint8_t *text)
         return -1;
     }
 
-    return lisa_websocket_msg_send_to_thread(ins, LISA_WS_TEXT, text, strlen(text));
+    return lisa_websocket_msg_enqueue(ins, LISA_WS_TEXT, text, strlen(text), NULL, NULL);
 }
 
 lisa_ws_err_e lisa_ws_send_binary(lisa_ws_t *ins, const void *buf, uint32_t len)
@@ -829,7 +857,16 @@ lisa_ws_err_e lisa_ws_send_binary(lisa_ws_t *ins, const void *buf, uint32_t len)
         return LISA_WS_COMMON_ERR;
     }
 
-    return lisa_websocket_msg_send_to_thread(ins, LISA_WS_BIN, buf, len);
+    return lisa_websocket_msg_enqueue(ins, LISA_WS_BIN, buf, len, NULL, NULL);
+}
+
+lisa_ws_err_e lisa_ws_send_binary_with_callback(lisa_ws_t *ins, const void *buf,
+                                               uint32_t len,
+                                               lisa_ws_send_complete_t complete,
+                                               void *user)
+{
+    if (!buf || !len || !complete) return LISA_WS_COMMON_ERR;
+    return lisa_websocket_msg_enqueue(ins, LISA_WS_BIN, buf, len, complete, user);
 }
 
 lisa_ws_err_e lisa_ws_cleanup(lisa_ws_t *ins)
@@ -846,17 +883,11 @@ lisa_ws_err_e lisa_ws_cleanup(lisa_ws_t *ins)
     }
 
     if (ins->tx_msg_queue) {
-        /* drop all msg */
-        lisa_ws_msg_t msg;
-        while (lisa_queue_pop(ins->tx_msg_queue, &msg, sizeof(lisa_ws_msg_t), 0) == LISA_OK) {
-            if (msg.m_msg != NULL) {
-                lisa_mem_free(msg.m_msg);
-            }
-            memset(&msg, 0, sizeof(lisa_ws_msg_t));
-        }
+        lisa_websocket_tx_discard(ins);
         lisa_queue_delete(ins->tx_msg_queue);
         ins->tx_msg_queue = NULL;
     }
+    if (ins->tx_lock) lisa_mutex_delete(ins->tx_lock);
 
     if (ins->exiting_sem) {
         lisa_semaphore_delete(ins->exiting_sem);

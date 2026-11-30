@@ -40,4 +40,7 @@ void voice_player_play_wakeup_tone_url(const char *url);
 /** @brief 提交闹钟提示音，用于关联闹钟播放阶段完成事件。 */
 void voice_player_play_alarm_tone_url(const char *url);
 
+/** @brief 提交普通提示音。 */
+void voice_player_play_prompt_tone_url(const char *url);
+
 #endif /* VOICE_PLAYER_TONE_H */

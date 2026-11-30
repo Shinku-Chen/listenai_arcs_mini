@@ -21,6 +21,7 @@
 #include "model_battery.h"
 #include "model_common.h"
 #include "model_sd_music_sync.h"
+#include "model_qrcode.h"
 #include "voice_cloud.h"
 #include "display/lv_img_net_loader.h"
 #include "miniapp.h"
@@ -1776,6 +1777,10 @@ static void model_voice_on_start(void *arg)
 
 static void enter_standby(struct home_nav_scr_data *scr_data)
 {
+    if (model_qrcode_is_netease_login()) {
+        LISA_UI_LOGI("skip enter_standby while netease login is active");
+        return;
+    }
     home_enter_standby_state(scr_data, LISA_UI_LLM_PRIMARY_STANDBY_TEXT, 0);
 }
 
@@ -2986,7 +2991,9 @@ static int home_nav_scr_pause(const struct lisa_ui_nav_scr *scr, void *data)
         LISA_UI_LOGI("Page paused, camera preview state reset");
     }
 
-    if (!model_voice_cloud_is_running()) {
+    /* Login QR can be dismissed by wakeup. Keep admission enabled while it
+     * is visible so the same wakeup starts a session before Home resumes. */
+    if (!model_voice_cloud_is_running() && !model_qrcode_is_netease_login()) {
         model_voice_off();
     }
 

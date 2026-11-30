@@ -1,6 +1,8 @@
 #ifndef VOICE_MUSIC_LIST_H
 #define VOICE_MUSIC_LIST_H
 
+#include <stdint.h>
+
 
 #ifdef __cplusplus
 extern "C" {
@@ -42,6 +44,12 @@ typedef struct music_item_s {
 	char m_title[AUIDO_OUT_TITLE_LEN];   /**< ID3 标题（为空时用 m_name） */
 	char m_artist[AUIDO_OUT_ARTIST_LEN]; /**< ID3 艺术家 */
 	char m_album[AUIDO_OUT_ALBUM_LEN];   /**< ID3 专辑 */
+	char m_alg[64];                      /**< 海克推荐算法标识 */
+	uint8_t m_source;                    /**< 1: 网易云海克 */
+	uint8_t m_is_audition;
+	uint16_t m_reserved;
+	uint32_t m_audition_start;
+	uint32_t m_audition_end;
 } music_item_t;
 
 /**

@@ -186,6 +186,16 @@ lisa_ws_err_e lisa_ws_send_text(lisa_ws_t *ins, const uint8_t *text);
  */
 lisa_ws_err_e lisa_ws_send_binary(lisa_ws_t *ins, const void *buf, uint32_t len);
 
+/* 套接字写入完成后，在 WebSocket 线程中调用完成回调；断线或清理时
+ * 以错误结果回调，清理场景可能由清理调用方执行。回调不得阻塞。
+ * 入队失败时直接返回错误，不调用完成回调。
+ * 套接字写入完成不代表远端服务器已经确认收到数据。 */
+typedef void (*lisa_ws_send_complete_t)(int result, void *user);
+lisa_ws_err_e lisa_ws_send_binary_with_callback(lisa_ws_t *ins, const void *buf,
+                                               uint32_t len,
+                                               lisa_ws_send_complete_t complete,
+                                               void *user);
+
 /**
  * @brief 清理 WebSocket 实例
  *

@@ -61,6 +61,8 @@ struct power_policy_context {
     TickType_t warning_start_tick;
     TickType_t countdown_start_tick;
     bool interaction_active;
+    bool netease_login_active;
+    bool qrcode_visible;
     bool tts_active;
     bool music_active;
     bool alarm_active;
@@ -422,6 +424,38 @@ static void power_policy_on_session(void *unused, uint32_t msg_id, void *data,
     }
 }
 
+static void power_policy_on_netease_login(void *unused, uint32_t msg_id, void *data,
+                                          uint32_t len, void *user_data)
+{
+    (void)unused;
+    (void)data;
+    (void)len;
+    (void)user_data;
+    xSemaphoreTake(s_policy.state_lock, portMAX_DELAY);
+    s_policy.netease_login_active = msg_id == VOICE_MSG_CLOUD_NETEASE_LOGIN_ACTIVE;
+    s_policy.last_activity_tick = xTaskGetTickCount();
+    xSemaphoreGive(s_policy.state_lock);
+    if (msg_id == VOICE_MSG_CLOUD_NETEASE_LOGIN_ACTIVE) {
+        (void)power_policy_transition(VOICE_MSG_POWER_POLICY_STATE_NORMAL,
+                                       VOICE_MSG_POWER_POLICY_REASON_INTERACTION);
+    }
+}
+
+static void power_policy_on_qrcode(void *unused, uint32_t msg_id, void *data,
+                                   uint32_t len, void *user_data)
+{
+    (void)unused;
+    (void)msg_id;
+    (void)user_data;
+    if (!data || len != sizeof(uint8_t)) return;
+    xSemaphoreTake(s_policy.state_lock, portMAX_DELAY);
+    s_policy.qrcode_visible = *(uint8_t *)data != 0;
+    s_policy.last_activity_tick = xTaskGetTickCount();
+    xSemaphoreGive(s_policy.state_lock);
+    (void)power_policy_transition(VOICE_MSG_POWER_POLICY_STATE_NORMAL,
+                                  VOICE_MSG_POWER_POLICY_REASON_INTERACTION);
+}
+
 static void power_policy_on_player(void *unused, uint32_t msg_id, void *data,
                                    uint32_t len, void *user_data)
 {
@@ -545,7 +579,7 @@ static void power_policy_task(void *arg)
 
         xSemaphoreTake(s_policy.state_lock, portMAX_DELAY);
         state = s_policy.state;
-        busy = s_policy.interaction_active || s_policy.tts_active ||
+        busy = s_policy.interaction_active || s_policy.netease_login_active || s_policy.qrcode_visible || s_policy.tts_active ||
                s_policy.music_active || s_policy.alarm_active;
         miniapp_active = s_policy.miniapp_active;
         elapsed = now - s_policy.last_activity_tick;
@@ -656,6 +690,9 @@ int service_power_policy_init(void)
     ret |= voice_msg_sub(VOICE_MSG_WAKEUP_KEYWORD, power_policy_on_wakeup, NULL);
     ret |= voice_msg_sub(VOICE_MSG_CLOUD_SESSION_STARTING, power_policy_on_session, NULL);
     ret |= voice_msg_sub(VOICE_MSG_CLOUD_SESSION_FINISHED, power_policy_on_session, NULL);
+    ret |= voice_msg_sub(VOICE_MSG_CLOUD_NETEASE_LOGIN_ACTIVE, power_policy_on_netease_login, NULL);
+    ret |= voice_msg_sub(VOICE_MSG_CLOUD_NETEASE_LOGIN_RESULT, power_policy_on_netease_login, NULL);
+    ret |= voice_msg_sub(VOICE_MSG_CLOUD_QRCODE_VISIBILITY, power_policy_on_qrcode, NULL);
     ret |= voice_msg_sub(VOICE_MSG_PLAYER_TTS_PLAYING, power_policy_on_player, NULL);
     ret |= voice_msg_sub(VOICE_MSG_PLAYER_TTS_STOPED, power_policy_on_player, NULL);
     ret |= voice_msg_sub(VOICE_MSG_PLAYER_MUSIC_PLAYING, power_policy_on_player, NULL);

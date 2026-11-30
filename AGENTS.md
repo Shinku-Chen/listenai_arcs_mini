@@ -50,13 +50,13 @@ skill 本身不会安装 Lisem 程序，也不会代替 MCP 服务配置。本�
 - `apps/remote-ap`: AP 固件，负责算法
 - `apps/arcs-mini`: CP 固件，主要业务逻辑
 - `arcs-sdk/`: SDK 子模块，包含 HAL、驱动、组件和第三方库
-- `arcs-sdk/boards/arcs_mini`: ARCS-MINI 默认板型配置
+- `arcs-sdk/boards/arcs_mini`: ARCS-MINI 板型配置
 - `boards/arcs_mini_doll_v2`: 项目级 ARCS-MINI doll_v2 板型配置
 - `arcs-sdk/boards/arcs_mini3`: ARCS-MINI3 板型配置
 - `res/arcs-mini`: ARCS-MINI 相关静态资源（如提示音、唤醒词等），以及串口开发烧录专用的 `boot-dev-autostart.bin`
 - `res/arcs-mini3`: ARCS-MINI3 独立静态资源、分区表和烧录 Boot/AP 镜像
 
-如无特别说明，默认构建 `apps/arcs-mini` 应用，使用 `arcs_mini` 板型。Mini3 需明确指定 `-DBOARD=arcs_mini3` 并使用 `res/arcs-mini3`；doll_v2 版型需明确指定 `-DBOARD=arcs_mini_doll_v2`。
+如无特别说明，默认构建 `apps/arcs-mini` 应用；构建前先检查 ADB。只有唯一在线设备的版型信息完整、一致且能识别为支持的版型时，才按接入设备版型构建并显式传入 `-DBOARD=<board>`。没有设备、信息缺失、无法识别、多设备未选定目标，或 ADB 结果与用户指定版型冲突时，必须让用户明确指定版型后才能构建。不得使用默认值、历史构建、环境变量、缓存或文档示例推定版型。Mini 使用 `-DBOARD=arcs_mini`；Mini3 使用 `-DBOARD=arcs_mini3` 并配套 `res/arcs-mini3`；doll_v2 版型使用 `-DBOARD=arcs_mini_doll_v2`。
 
 **主分支**: `arcs-mini/main`（非 `main`）。PR、审查、diff 基准均以此分支为准。
 
@@ -120,9 +120,9 @@ docker run --rm --init -w $(pwd) -v $(pwd):$(pwd) --platform linux/amd64 \
 
 `build.sh`（Linux / macOS / WSL）和 `build.ps1`（Windows 原生 PowerShell）参数一一对应，按平台选一个即可。命令都在**仓库根目录**执行。
 
-构建前先按 `.agents/skills/build/SKILL.md` 检查 `adb devices -l` 的板型信息：用户明确指定板型时以用户要求为准，否则优先采用唯一在线设备可确认的板型；ADB 不可用或无法识别时，说明原因并默认使用 `arcs_mini`。多设备时先明确目标；切换板型使用独立构建目录，避免复用其它板型的构建缓存。
+构建前必须按 `.agents/skills/build/SKILL.md` 先实际执行 `adb devices -l`，根据当次输出判断版型：唯一在线设备且版型信息完整、一致、可识别时按设备版型构建；其余情况必须让用户明确指定版型后才能执行。ADB 信息和现有构建缓存不能静默覆盖用户指定或代替冲突处理；下方命令仅展示各版型用法，应在设备识别或用户指定目标后执行。切换板型使用独立构建目录，避免复用其它板型的构建缓存。
 
-**arcs-mini（`arcs_mini` 默认板型）**
+**arcs-mini（`arcs_mini` 板型）**
 
 ```bash
 ./build.sh -S ./apps/arcs-mini -DBOARD=arcs_mini
@@ -222,7 +222,7 @@ docker run --rm --init -w $(pwd) -v $(pwd):$(pwd) --platform linux/amd64 ghcr.io
 
 以当前安装版本的 `lisem --json board-models --schema` 或 MCP `lisem_catalog` 返回的板型定义为准，同时核对固件的芯片、Flash 布局和外设接线。`arcs-mini-bt16` 是 16 MB Flash 布局变体，不能仅凭名称替换普通 Mini；项目级 `boards/arcs_mini_doll_v2` 等定制板型没有可直接等同的内置模拟器板型，需按实际接线配置并校验自定义板型。
 
-先按上文“安装 Lisem skill”确认 skill 可用，再使用它完成实例创建、固件导入、启动和交互；先查看当前 CLI `--help` 或 MCP schema。使用本次构建生成的 LPK 和独立测试实例/设备库，按实际日志、画面或输出判断功能是否可用。现有自动回归入口见 `tests/lisem/README.md`，回归运行时以 `tests/lisem/release.lock.json` 为准，与环境脚本安装的 Lisem 版本独立维护。模拟器缺少所需外设或能力时记录验证范围和限制，再在实机补验。
+先按上文“安装 Lisem skill”确认 skill 可用，再使用它完成实例创建、固件导入、启动和交互；先查看当前 CLI `--help` 或 MCP schema。使用本次构建生成的 LPK 和独立测试实例/设备库，按实际日志、画面或输出判断功能是否可用。固件功能测试由同级独立仓库 [arcs-mini-tests](https://cloud.listenai.com/CSKG836746/arcs-sdk/solutions/arcs-mini-tests) 维护；本仓库 CI 的 `firmware-test` 手动触发指定构建的测试并回收综合报告。测试运行时由测试仓库独立锁定，与环境脚本安装的 Lisem 版本独立维护。模拟器缺少所需外设或能力时记录验证范围和限制，再在实机补验。
 
 ### 开发烧录前关闭云端应用 OTA
 

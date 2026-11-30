@@ -64,12 +64,20 @@ typedef struct {
 } voice_msg_button_evt_t;
 
 #define AUDIO_ITEM_URL_LEN (512)
+/* 网易云 itemid 为 32 位十六进制字符串，需要额外保留结尾 '\0'。 */
+#define AUDIO_ITEM_ID_LEN (64)
 
 struct voice_msg_audio_item {
     uint8_t playable;
-    char id[32];
+    char id[AUDIO_ITEM_ID_LEN];
     char name[64];
     char url[AUDIO_ITEM_URL_LEN];
+    char alg[64];
+    uint8_t source;
+    uint8_t is_audition;
+    uint16_t reserved;
+    uint32_t audition_start;
+    uint32_t audition_end;
 } __attribute__((packed));
 
 struct voice_msg_audio_items {
@@ -219,6 +227,10 @@ enum {
     VOICE_MSG_CLOUD_TTS_TIMELINE_END,
     VOICE_MSG_CLOUD_TTS_TIMELINE_FALLBACK,
     VOICE_MSG_CLOUD_REPLY_INTERRUPTED, /* Reply canceled; the IAT session may remain active. */
+    VOICE_MSG_CLOUD_NETEASE_LOGIN_ACTIVE,
+    VOICE_MSG_CLOUD_NETEASE_LOGIN_RESULT, /* char * terminal login message */
+    VOICE_MSG_CLOUD_NETEASE_LOGIN_CANCEL,
+    VOICE_MSG_CLOUD_QRCODE_VISIBILITY, /* uint8_t: page visible, including result */
     VOICE_MSG_CLOUD_MAX,
 
     /* Player事件 */

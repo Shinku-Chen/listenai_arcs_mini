@@ -110,7 +110,24 @@ void lisa_ui_quota_qrcode_view_set_message(lv_obj_t *view, const char *message)
 void lisa_ui_quota_qrcode_view_set_qr_image(lv_obj_t *view, const void *img_src)
 {
     quota_qrcode_view_t *v = (quota_qrcode_view_t *)view;
-    if (v && v->qr_img && img_src) {
+    if (v && v->qr_img) {
+        if (!img_src) {
+            lv_obj_add_flag(v->qr_img, LV_OBJ_FLAG_HIDDEN);
+            /* Terminal login text takes the place of the QR, centered as a
+             * wrapped block rather than the single-line scrolling heading. */
+            lv_label_set_long_mode(v->title_label, LV_LABEL_LONG_WRAP);
+            lv_obj_set_height(v->title_label, LV_SIZE_CONTENT);
+            lv_obj_align(v->title_label, LV_ALIGN_CENTER, 0, 0);
+            return;
+        }
+        lv_obj_clear_flag(v->qr_img, LV_OBJ_FLAG_HIDDEN);
         lv_img_set_src(v->qr_img, img_src);
+#ifdef CONFIG_BOARD_ARCS_MINI_DOLL_V2
+        lv_obj_align_to(v->title_label, v->qr_img, LV_ALIGN_OUT_TOP_MID, 0, -25);
+#else
+        lv_obj_set_height(v->title_label, lv_font_get_line_height(&lv_font_chinese_16) + 4);
+        lv_label_set_long_mode(v->title_label, LV_LABEL_LONG_SCROLL_CIRCULAR);
+        lv_obj_align(v->title_label, LV_ALIGN_CENTER, 0, -100);
+#endif
     }
 }

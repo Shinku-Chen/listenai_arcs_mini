@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#include "app_ble_netcfg.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "lisa_bluetooth.h"
@@ -16,6 +17,7 @@
 #include "ble_adv_data.h"
 #include "bt_stack_cfg.h"
 #include "bt_app_hal.h"
+#include "btos_al.h"
 #include "lisa_kv.h"
 #include "kv_user.h"
 #include "netcfg_ble.h"
@@ -306,6 +308,7 @@ uint16_t netcfg_bles_profile_set_cb(uint8_t conidx, uint8_t att_idx, uint16_t op
 
         LISA_LOGI(TAG, "auth info: %s", auth_info);
         ble_netcfg_bles_send_notify_custom_data(conidx, strlen(auth_info), (uint8_t *)auth_info);
+        btos_task_suspend(200);
         lisa_ble_adv_stop(0);
         voice_msg_pub(VOICE_MSG_BLE_AUTH_INFO_DONE, NULL, 0);
         status = NETCFG_BLE_SUCCESS;

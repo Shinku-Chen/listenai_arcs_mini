@@ -61,6 +61,7 @@ int model_qrcode_get_data(qrcode_data_t *data);
 int model_qrcode_get_config_data(qrcode_data_t *data);
 
 int model_qrcode_get_quota_data(qrcode_data_t *data);
+bool model_qrcode_is_netease_login(void);
 
 /**
  * @brief Update QR code from cloud (RGB565 format)

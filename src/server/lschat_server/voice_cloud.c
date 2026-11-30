@@ -26,7 +26,7 @@
 
 #include "FreeRTOS.h"
 #include "task.h"
-#include "stream_buffer.h"
+#include "voice_audio_fifo.h"
 #include "timers.h"
 #include "lsc_objrec.h"
 #include "lsc_session_text.h"
@@ -34,11 +34,10 @@
 #include "project_version.h"
 #include "sys_network_manager.h"
 #include "sysutils.h"
+#include "app_tone.h"
+#include "tone.h"
+#include "voice_player_comm.h"
 
-
-/*缓存500ms的音频*/
-#define VOICE_CLOUD_RECORD_STREAM_BEFORE_DATA_LENGTH  (32000 + 16000)
-#define VOICE_CLOUD_RECORD_STREAM_BUFFER_SIZE (VOICE_CLOUD_RECORD_STREAM_BEFORE_DATA_LENGTH + 10240)
 
 /* DNS 备用服务器，断线时按次轮换，避免长期卡在同一个失效 DNS 上 */
 static const char *const s_dns_fallback[] = {
@@ -51,10 +50,30 @@ static const char *const s_dns_fallback[] = {
 static uint32_t s_disconn_cnt = 0;
 static uint32_t s_dns_fallback_index = 0;
 
-static StreamBufferHandle_t g_record_stream_buffer = NULL;
+static voice_audio_fifo_t g_record_fifo __psram_bss__;
+
+typedef struct {
+    session_voice_config_t config;
+    bool preserve_reply_sid;
+    bool wait_wakeup_tone;
+    uint32_t generation;
+} voice_start_request_t;
+
+/* 以下状态由任务临界区保护。audio_send 串行执行 start/cancel/end 和音频发送；
+ * 录音回调及会话启动、停止接口不等待网络传输。 */
+static voice_start_request_t *g_start_pending;
+static uint32_t g_audio_generation;
+static uint32_t g_transport_generation;
+static bool g_cloud_started;
+static bool g_wait_wakeup_tone;
+static bool g_cancel_pending;
+static bool g_end_audio_pending;
+static bool g_audio_failed;
+static TickType_t g_audio_start_tick;
+static TimerHandle_t g_audio_start_timer;
 static TaskHandle_t g_audio_send_task = NULL;
+
 static lsc_conn_t *g_lsc_conn_obj = NULL;
-static TimerHandle_t g_pcm_send_en_timer = NULL;
 static volatile uint8_t g_cloud_connected = 0;
 static volatile uint8_t g_cloud_connecting = 0;
 static volatile uint8_t g_cloud_auth_failed = 0;
@@ -63,17 +82,12 @@ static volatile uint8_t g_voice_session_active = 0;
 
 static volatile uint8_t pcm_send_en = 0;
 static volatile uint8_t cloud_init_done = 0;
-/* 非全双工唤醒会话需等本地唤醒应答音播完后才允许上传麦克风数据。 */
-static volatile uint8_t g_wait_wakeup_tone = 0;
 static session_objrec_t objrec = NULL;
 static uint8_t *voice_cloud_token = NULL;
 static uint8_t full_duplex = 0;
 static volatile uint32_t g_objrec_request_seq = 0;
 static volatile uint32_t g_objrec_accept_seq = 0;
 static volatile bool g_tts_text_cancelled = false;
-
-/* 发起云端交互后延迟多少时间开始发送音频 */
-#define PCM_SEND_AFTER_CLOUD_CHAT_START_MS (0)
 
 #define VOICE_CLOUD_TTS_TEXT 1
 #define RESOURCE_UPDATE_REBOOT_DELAY_MS_DEFAULT 3000U
@@ -278,112 +292,170 @@ int voice_cloud_is_session_active(void)
 
 int voice_cloud_is_uploading_audio(void)
 {
-    return pcm_send_en ? 1 : 0;
+    taskENTER_CRITICAL();
+    bool recording = pcm_send_en && g_voice_session_active && !g_wait_wakeup_tone;
+    taskEXIT_CRITICAL();
+    return recording ? 1 : 0;
 }
 
-static void voice_pcm_send_enable(void)
-{
-    LOGI("voice pcm send enable");
-    pcm_send_en = 1;
-}
-
+/* 重置 FIFO 时，同时使正在编码或发送的旧音频帧失效。 */
 static void voice_pcm_send_disable(void)
 {
-    LOGI("voice pcm send disable");
+    taskENTER_CRITICAL();
     pcm_send_en = 0;
+    g_end_audio_pending = false;
+    voice_audio_fifo_reset(&g_record_fifo);
+    taskEXIT_CRITICAL();
+}
+
+int voice_cloud_upload_audio_pause(void)
+{
+    if (!cloud_init_done) return -1;
+    voice_pcm_send_disable();
+    return 0;
+}
+
+int voice_cloud_upload_audio_resume(void)
+{
+    if (!cloud_init_done) return -1;
+    taskENTER_CRITICAL();
+    /* 重复恢复上传不能丢弃等待 started 期间缓存的录音。 */
+    if (g_voice_session_active && !g_audio_failed && !g_end_audio_pending) {
+        pcm_send_en = 1;
+    }
+    taskEXIT_CRITICAL();
+    return 0;
 }
 
 static void voice_cloud_wakeup_tone_completed(void *unused, uint32_t msg_id,
                                               void *data, uint32_t len,
                                               void *user_data)
 {
-    const voice_player_tone_completed_t *completed =
-        (const voice_player_tone_completed_t *)data;
-
     (void)unused;
     (void)user_data;
-
-    if (msg_id != VOICE_MSG_PLAYER_TONE_COMPLETED ||
-        completed == NULL || len < sizeof(*completed) ||
-        completed->source != VOICE_PLAYER_TONE_SOURCE_WAKEUP) {
+    const voice_player_tone_completed_t *completed = data;
+    if (msg_id != VOICE_MSG_PLAYER_TONE_COMPLETED || !completed ||
+        len < sizeof(*completed) || completed->source != VOICE_PLAYER_TONE_SOURCE_WAKEUP) {
         return;
     }
-
-    if (!g_wait_wakeup_tone || !g_voice_session_active) {
-        return;
+    taskENTER_CRITICAL();
+    if (g_voice_session_active && !g_audio_failed && g_wait_wakeup_tone) {
+        /* 仅接收应答语结束后的 PCM。云端应答可能已先到达，不能重置该状态，
+         * 也不能覆盖显式暂停或按键录音结束状态。
+         * 从允许开始收音时起，计算等待云端应答的 1 秒超时。 */
+        g_audio_start_tick = xTaskGetTickCount();
+        g_wait_wakeup_tone = false;
     }
+    taskEXIT_CRITICAL();
+}
 
-    g_wait_wakeup_tone = 0;
-    LOGI("wakeup tone completed, resume audio upload");
-    if (voice_cloud_upload_audio_resume() != 0) {
-        LOGW("resume audio upload after wakeup tone failed");
+static void voice_audio_failure_notify(void *data, uint32_t len)
+{
+    uint32_t generation;
+    if (len != sizeof(generation)) return;
+    memcpy(&generation, data, sizeof(generation));
+    taskENTER_CRITICAL();
+    bool current = generation == g_audio_generation && g_audio_failed;
+    taskEXIT_CRITICAL();
+    if (!current) return;
+
+    LOGW("audio uplink failed: stop session and announce unstable network");
+    voice_msg_pub(VOICE_MSG_CLOUD_SESSION_FINISHED, NULL, 0);
+    voice_player_tone_stop();
+    voice_player_play_prompt_tone_url(app_tone_get_url(TONE_ID_65));
+}
+
+/* 调用时必须持有状态锁；消息发布和提示音播放在锁外执行。 */
+static bool voice_audio_fail_locked(uint32_t generation)
+{
+    if (generation != g_audio_generation || !g_voice_session_active || g_audio_failed) {
+        return false;
+    }
+    g_audio_failed = true;
+    g_voice_session_active = 0;
+    g_cloud_started = false;
+    g_cancel_pending = true;
+    pcm_send_en = 0;
+    g_end_audio_pending = false;
+    voice_audio_fifo_reset(&g_record_fifo);
+    return true;
+}
+
+static void voice_audio_fail(uint32_t generation)
+{
+    taskENTER_CRITICAL();
+    bool notify = voice_audio_fail_locked(generation);
+    taskEXIT_CRITICAL();
+    if (notify && voice_invoke(voice_audio_failure_notify, &generation, sizeof(generation)) != 0) {
+        LOGE("failed to queue audio uplink failure notification");
     }
 }
 
-int voice_cloud_upload_audio_pause(void)
+static void voice_audio_start_timeout(TimerHandle_t timer)
 {
-    if (!cloud_init_done) {
-        LOGW("upload audio pause ignored, cloud not init");
-        return -1;
+    (void)timer;
+    taskENTER_CRITICAL();
+    uint32_t generation = g_audio_generation;
+    bool expired = g_voice_session_active && !g_wait_wakeup_tone && !g_cloud_started &&
+                   (xTaskGetTickCount() - g_audio_start_tick) >= pdMS_TO_TICKS(1000);
+    /* 上传任务可能尚未处理已经到达的云端应答。 */
+    if (expired && g_transport_generation == generation && session_voice_is_started()) {
+        expired = false;
     }
+    taskEXIT_CRITICAL();
+    if (expired) voice_audio_fail(generation);
+}
 
-#if PCM_SEND_AFTER_CLOUD_CHAT_START_MS > 0
-    if (g_pcm_send_en_timer && xTimerIsTimerActive(g_pcm_send_en_timer) != pdFALSE) {
-        if (xTimerStop(g_pcm_send_en_timer, 0) != pdPASS) {
-            LOGW("upload audio pause: stop enable timer failed");
-        }
+/* 深拷贝并持有唤醒词，避免引用调用方栈或 KV 存储中已经释放的内存。 */
+static voice_start_request_t *voice_start_request_create(const session_voice_config_t *config,
+                                                        bool preserve_reply_sid)
+{
+    if (config->words_cnt && !config->words) return NULL;
+    size_t size = sizeof(voice_start_request_t);
+    if (config->words_cnt > (SIZE_MAX - size) / sizeof(char *)) return NULL;
+    size += config->words_cnt * sizeof(char *);
+    for (uint32_t i = 0; i < config->words_cnt; i++) {
+        if (!config->words[i]) return NULL;
+        size_t len = strlen(config->words[i]) + 1;
+        if (len > SIZE_MAX - size) return NULL;
+        size += len;
     }
-#endif
-
-    voice_pcm_send_disable();
-
-    if (g_record_stream_buffer) {
-        xStreamBufferReset(g_record_stream_buffer);
+    voice_start_request_t *request = lisa_mem_alloc(size);
+    if (!request) return NULL;
+    request->config = *config;
+    request->preserve_reply_sid = preserve_reply_sid;
+    request->wait_wakeup_tone = false;
+    request->config.words = config->words_cnt ? (char **)(request + 1) : NULL;
+    char *text = (char *)(request + 1) + config->words_cnt * sizeof(char *);
+    for (uint32_t i = 0; i < config->words_cnt; i++) {
+        size_t len = strlen(config->words[i]) + 1;
+        request->config.words[i] = text;
+        memcpy(text, config->words[i], len);
+        text += len;
     }
+    return request;
+}
 
-    LOGI("upload audio paused and buffer cleared");
+static int voice_audio_start(voice_start_request_t *request)
+{
+    taskENTER_CRITICAL();
+    voice_start_request_t *old = g_start_pending;
+    if (++g_audio_generation == 0) ++g_audio_generation;
+    request->generation = g_audio_generation;
+    g_start_pending = request;
+    g_audio_failed = false;
+    g_cloud_started = false;
+    g_end_audio_pending = false;
+    g_wait_wakeup_tone = request->wait_wakeup_tone;
+    g_voice_session_active = 1;
+    g_audio_start_tick = xTaskGetTickCount();
+    full_duplex = request->config.inter_mode == SESSION_VOICE_INTER_MODE_CONTINUE;
+    voice_audio_fifo_reset(&g_record_fifo);
+    pcm_send_en = 1;
+    taskEXIT_CRITICAL();
+    if (old) lisa_mem_free(old);
+    voice_msg_pub(VOICE_MSG_CLOUD_SESSION_STARTING, NULL, 0);
     return 0;
-}
-
-int voice_cloud_upload_audio_resume(void)
-{
-    if (!cloud_init_done) {
-        LOGW("upload audio resume ignored, cloud not init");
-        return -1;
-    }
-
-    if (g_wait_wakeup_tone) {
-        LOGI("upload audio resume deferred until wakeup tone completes");
-        return 0;
-    }
-
-    if (g_record_stream_buffer) {
-        xStreamBufferReset(g_record_stream_buffer);
-    }
-
-#if PCM_SEND_AFTER_CLOUD_CHAT_START_MS > 0
-    if (g_pcm_send_en_timer) {
-        if (xTimerStop(g_pcm_send_en_timer, 0) != pdPASS &&
-            xTimerIsTimerActive(g_pcm_send_en_timer) != pdFALSE) {
-            LOGW("upload audio resume: stop enable timer failed");
-        }
-
-        if (xTimerStart(g_pcm_send_en_timer, pdMS_TO_TICKS(20)) != pdPASS) {
-            LOGW("upload audio resume: start enable timer failed");
-            return -1;
-        }
-    }
-#else
-    voice_pcm_send_enable();
-#endif
-
-    LOGI("upload audio resumed");
-    return 0;
-}
-
-static void pcm_send_en_timer_cb(TimerHandle_t xTimer)
-{
-    voice_pcm_send_enable();
 }
 
 static void voice_tts_timeline_reset(bool negotiated, uint32_t generation,
@@ -1161,10 +1233,11 @@ static void lsc_event_cb(lsc_event_e evt, void *data, uint32_t size, void *usr)
         uint8_t was_connected = g_cloud_connected;
         g_cloud_connected = 0;
         g_cloud_connecting = 0;
+        taskENTER_CRITICAL();
         g_voice_session_active = 0;
-        g_wait_wakeup_tone = 0;
+        g_cloud_started = false;
         voice_pcm_send_disable();
-        xStreamBufferReset(g_record_stream_buffer);
+        taskEXIT_CRITICAL();
         sys_network_report_cloud_result(false);
         if (was_connected && !g_cloud_auth_failed) {
             /* 已连通后掉线，先视作互联网不可达，并立即触发一次 STNP 复检 */
@@ -1217,11 +1290,22 @@ static void voice_event_cb(session_voice_event_e evt, void *data, uint32_t size,
     LISA_NLOGI("[%s] evt:%d", __FUNCTION__, evt);
 
     switch (evt) {
-    case SESSION_VOICE_FINISH:
-        g_voice_session_active = 0;
-        g_wait_wakeup_tone = 0;
-        voice_pcm_send_disable();
+    case SESSION_VOICE_TIMEOUT:
+    case SESSION_VOICE_FINISH: {
+        taskENTER_CRITICAL();
+        bool current = g_voice_session_active && g_transport_generation == g_audio_generation;
+        if (current) {
+            g_voice_session_active = 0;
+            g_cloud_started = false;
+            voice_pcm_send_disable();
+        }
+        taskEXIT_CRITICAL();
+        if (!current) break;
         voice_msg_pub(VOICE_MSG_CLOUD_SESSION_FINISHED, NULL, 0);
+        break;
+    }
+    case SESSION_VOICE_ERR:
+        if (g_transport_generation == g_audio_generation) voice_audio_fail(g_audio_generation);
         break;
     case SESSION_VOICE_TTS:
         voice_msg_pub(VOICE_MSG_CLOUD_TTS_URL, (char *)data, size);
@@ -1247,13 +1331,22 @@ static void voice_event_cb(session_voice_event_e evt, void *data, uint32_t size,
     case SESSION_VOICE_IAT_END:
         voice_msg_pub(VOICE_MSG_CLOUD_IAT_END, NULL, 0);
         break;
-    case SESSION_VOICE_GOT_VAD:
-        voice_msg_pub(VOICE_MSG_CLOUD_VAD, NULL, 0);
+    case SESSION_VOICE_GOT_VAD: {
+        taskENTER_CRITICAL();
+        bool current = g_voice_session_active && g_transport_generation == g_audio_generation;
+        if (current) {
+            /* 上传任务再次运行前，started 和 VAD 可能已经先后到达。 */
+            g_cloud_started = true;
+            if (!voice_is_full_duplex()) voice_pcm_send_disable();
+        }
+        taskEXIT_CRITICAL();
+        if (!current) break;
         if (!voice_is_full_duplex()) {
             LOGI("voice is not full duplex mode, disable audio send.");
-            voice_pcm_send_disable();
         }
+        voice_msg_pub(VOICE_MSG_CLOUD_VAD, NULL, 0);
         break;
+    }
     case SESSION_VOICE_VPR_INFO:
         voice_msg_pub(VOICE_MSG_CLOUD_VPR_INFO, data, size);
         break;
@@ -1302,80 +1395,101 @@ static void text_event_cb(session_text_event_e evt, void *data, uint32_t size, v
 
 static void voice_audio_send_task(void *pvParameters)
 {
-#define AUDIO_SEND_DATA_MAX_SIZE    (2560)
-#define AUDIO_STREAM_PCM_FRAME_SIZE (640)
-#define AUDIO_STREAM_ICO_FRAME_SIZE (1200)
-
-    short ico_encoded_len = 0;
-    uint8_t *pcm = lisa_mem_alloc(AUDIO_STREAM_PCM_FRAME_SIZE);
-    assert(pcm != NULL);
-    uint8_t *ico = lisa_mem_alloc(AUDIO_STREAM_ICO_FRAME_SIZE);
-    short ico_frame_len = 0;
-    assert(ico != NULL);
-    int ret = 0;
-    ret = ico_encode_init();
-    assert(ret == 0);
+    int16_t pcm[VOICE_AUDIO_PCM_FRAME_SIZE / sizeof(int16_t)];
+    uint8_t ico[1200];
+    uint32_t encoder_epoch = UINT32_MAX;
+    int init_ret = ico_encode_init();
+    assert(init_ret == 0);
 
     while (1) {
-        size_t received_size = 0;
-        size_t bytes_available = xStreamBufferBytesAvailable(g_record_stream_buffer);
+        taskENTER_CRITICAL();
+        bool cancel = g_cancel_pending;
+        g_cancel_pending = false;
+        voice_start_request_t *request = g_start_pending;
+        g_start_pending = NULL;
+        taskEXIT_CRITICAL();
 
-        /* 当未启用发送时，检查缓冲区阈值 */
-        if (!pcm_send_en) {
-           
-            if (bytes_available < VOICE_CLOUD_RECORD_STREAM_BEFORE_DATA_LENGTH) {
-                /* 数据未达到阈值，等待后重试 */
-                vTaskDelay(pdMS_TO_TICKS(5));
-                continue;
+        if (cancel && session_voice_cancel() != 0) {
+            LOGW("audio uplink cancel failed; local recording remains stopped");
+        }
+        if (request) {
+            uint32_t generation = request->generation;
+            taskENTER_CRITICAL();
+            bool current = generation == g_audio_generation && g_voice_session_active;
+            if (current) g_transport_generation = 0;
+            taskEXIT_CRITICAL();
+            int ret = 0;
+            if (current) {
+                ret = session_voice_set_config(&request->config);
+                if (ret == 0) ret = session_voice_start_async_ex(request->preserve_reply_sid);
+                taskENTER_CRITICAL();
+                if (generation == g_audio_generation && g_voice_session_active && ret == 0) {
+                    g_transport_generation = generation;
+                }
+                taskEXIT_CRITICAL();
             }
-            /* 数据超过阈值，解除阻塞，开始处理 */
-            xStreamBufferReceive(g_record_stream_buffer, pcm, AUDIO_STREAM_PCM_FRAME_SIZE, pdMS_TO_TICKS(20));
-            // LISA_LOGI(TAG,"bytes_available:%d",bytes_available);
+            lisa_mem_free(request);
+            if (ret != 0) voice_audio_fail(generation);
             continue;
         }
 
-        if (bytes_available < AUDIO_STREAM_PCM_FRAME_SIZE) {
-            /* 数据未达到阈值，等待后重试 */
+        bool started = session_voice_is_started();
+        taskENTER_CRITICAL();
+        uint32_t generation = g_audio_generation;
+        bool current = g_voice_session_active && g_transport_generation == generation;
+        bool announce_started = current && !g_cloud_started && started;
+        if (announce_started) g_cloud_started = true;
+        bool ready = current && g_cloud_started && started && !g_audio_failed &&
+                     !g_wait_wakeup_tone;
+        uint32_t epoch = g_record_fifo.epoch;
+        size_t received = 0;
+        bool end = ready && g_end_audio_pending && g_record_fifo.used == 0;
+        if (end) g_end_audio_pending = false;
+        if (ready && (pcm_send_en || g_end_audio_pending) &&
+            (g_record_fifo.used >= sizeof(pcm) || (g_end_audio_pending && g_record_fifo.used))) {
+            received = voice_audio_fifo_peek(&g_record_fifo, (uint8_t *)pcm, sizeof(pcm));
+        }
+        taskEXIT_CRITICAL();
+
+        if (announce_started) voice_msg_pub(VOICE_MSG_CLOUD_SESSION_STARTED, NULL, 0);
+        if (end) {
+            if (session_voice_end_audio() != 0) voice_audio_fail(generation);
+            continue;
+        }
+        if (!received) {
             vTaskDelay(pdMS_TO_TICKS(5));
             continue;
         }
-
-        received_size =
-            xStreamBufferReceive(g_record_stream_buffer, pcm, AUDIO_STREAM_PCM_FRAME_SIZE, pdMS_TO_TICKS(20));
-        if (received_size <= 0) {
-            continue;
+        if (encoder_epoch != epoch) {
+            ico_codec_reset();
+            encoder_epoch = epoch;
         }
-
-        ico_frame_len = 0;
-        int r = ico_codec_encode((short *)pcm, (void *)&ico[ico_encoded_len], &ico_frame_len);
-        if (r != 0) {
-            LOGE("ico_codec_encode failed");
-            continue;
+        /* 按键录音可能在编码帧中途结束，仅对最后一个不足整帧的数据补零。 */
+        if (received < sizeof(pcm)) memset((uint8_t *)pcm + received, 0, sizeof(pcm) - received);
+        short encoded_len = 0;
+        int ret = ico_codec_encode(pcm, ico, &encoded_len);
+        taskENTER_CRITICAL();
+        bool valid = generation == g_audio_generation && epoch == g_record_fifo.epoch &&
+                     g_voice_session_active && !g_audio_failed;
+        taskEXIT_CRITICAL();
+        if (!valid) continue;
+        if (ret == 0 && encoded_len > 0 && (size_t)encoded_len * 2 <= sizeof(ico)) {
+            ret = session_voice_send_audio_sync(ico, (uint32_t)encoded_len * 2);
         } else {
-            ico_frame_len <<= 1;
-            ico_encoded_len += ico_frame_len;
-            if((ico_encoded_len + 40 >= AUDIO_STREAM_ICO_FRAME_SIZE) || (bytes_available < (AUDIO_STREAM_PCM_FRAME_SIZE << 1))){
-
-                ret = session_voice_send_audio(ico, ico_encoded_len);
-                if ((ret != 0) && (ret != LSC_INVALID_STATE)) {
-                    /* 其他错误，重试最多2次 */
-                    for(int retry = 0; retry < 2; retry++){
-                        LOGW("session_voice_send_audio failed, retrying...");
-                        vTaskDelay(pdMS_TO_TICKS(20));
-                        ret = session_voice_send_audio(ico, ico_encoded_len);
-                        if (ret == 0) {
-                            break;
-                        }
-                        if (ret == LSC_INVALID_STATE) {
-                            /* Session在重试过程中关闭了 */
-                            break;
-                        }
-                    }
-                }
-                ico_encoded_len = 0;
-            }
-
+            ret = -1;
         }
+        /* VAD/finish 可能先关闭模块的音频发送，再由回调清空 FIFO。
+         * 此时属于正常结束，不应判定为网络故障。 */
+        if (ret == LSC_INVALID_STATE) {
+            vTaskDelay(pdMS_TO_TICKS(5));
+            continue;
+        }
+        taskENTER_CRITICAL();
+        valid = generation == g_audio_generation && epoch == g_record_fifo.epoch;
+        if (ret == 0 && valid) voice_audio_fifo_commit(&g_record_fifo, epoch, received);
+        taskEXIT_CRITICAL();
+        /* WebSocket 写入失败或仅部分写入时，不能直接重发，以免产生重复数据。 */
+        if (ret != 0 && valid) voice_audio_fail(generation);
     }
 }
 
@@ -1567,11 +1681,6 @@ int voice_cloud_init(struct voice_cloud_connect_config *config)
     }
 #endif
 
-    if (g_record_stream_buffer == NULL) {
-        g_record_stream_buffer = xStreamBufferCreate(VOICE_CLOUD_RECORD_STREAM_BUFFER_SIZE, 1);
-        assert(g_record_stream_buffer != NULL);
-    }
-
     r = lsc_init(&cfg);
     if (r != 0) {
         LOGE("lsc_init failed");
@@ -1586,14 +1695,12 @@ int voice_cloud_init(struct voice_cloud_connect_config *config)
         return r;
     }
 
-    xTaskCreate(voice_audio_send_task, "audio_send", 2048, NULL, 8, &g_audio_send_task);
-    assert(g_audio_send_task != NULL);
-
     r = session_voice_init();
     r = session_voice_add_evt_callback(voice_event_cb,
                                        SESSION_VOICE_GOT_VAD | SESSION_VOICE_TTS | SESSION_VOICE_MUSIC_LISTS |
                                            SESSION_VOICE_ALARM_INTENT | SESSION_VOICE_AIUI_CTRL |
-                                           SESSION_VOICE_MUSIC_INSTR | SESSION_VOICE_FINISH | SESSION_VOICE_IAT |
+                                           SESSION_VOICE_MUSIC_INSTR | SESSION_VOICE_FINISH | SESSION_VOICE_TIMEOUT |
+                                           SESSION_VOICE_ERR | SESSION_VOICE_IAT |
                                            SESSION_VOICE_IAT_START | SESSION_VOICE_IAT_END |SESSION_VOICE_VPR_INFO |
                                            SESSION_VOICE_VPR_FEATURE | SESSION_VOICE_DRAW,
                                        NULL);
@@ -1626,12 +1733,13 @@ int voice_cloud_init(struct voice_cloud_connect_config *config)
         return -1;
     }
 
-#if PCM_SEND_AFTER_CLOUD_CHAT_START_MS > 0
-    g_pcm_send_en_timer = xTimerCreate("voice.cloud.pcm.en", pdMS_TO_TICKS(PCM_SEND_AFTER_CLOUD_CHAT_START_MS), pdFALSE,
-                                       NULL, pcm_send_en_timer_cb);
-    assert(g_pcm_send_en_timer != NULL);
-#endif
-
+    xTaskCreate(voice_audio_send_task, "audio_send", 2048, NULL, 8, &g_audio_send_task);
+    assert(g_audio_send_task != NULL);
+    g_audio_start_timer = xTimerCreate("audio.start", pdMS_TO_TICKS(20), pdTRUE,
+                                     NULL, voice_audio_start_timeout);
+    assert(g_audio_start_timer != NULL);
+    BaseType_t timer_ret = xTimerStart(g_audio_start_timer, 0);
+    assert(timer_ret == pdPASS);
     cloud_init_done = 1;
 
     return 0;
@@ -1687,7 +1795,6 @@ int voice_cloud_connect(struct voice_cloud_connect_config *config)
 
 int voice_cloud_chat_start(struct voice_cloud_chat_config *config)
 {
-    int ret;
     bool preserve_tts_timeline = false;
 
     if (!cloud_init_done || !config) {
@@ -1714,12 +1821,6 @@ int voice_cloud_chat_start(struct voice_cloud_chat_config *config)
         voice_tts_timeline_reset(false, g_stream_text_generation, NULL);
     }
     
-    /* Disable audio sending first to prevent uploading wakeup word */
-    voice_pcm_send_disable();
-    
-    /* Reset stream buffer to clear any cached audio data including wakeup word */
-    xStreamBufferReset(g_record_stream_buffer);
-
     session_voice_config_t voice_config = {
         .vad_enable = true,
         .speex_size = 0,
@@ -1731,72 +1832,32 @@ int voice_cloud_chat_start(struct voice_cloud_chat_config *config)
         .words_cnt = config->words_cnt,
     };
 
-    full_duplex = config->full_duplex;
-    g_wait_wakeup_tone = config->wait_wakeup_tone ? 1 : 0;
-
-    ret = session_voice_set_config(&voice_config);
-    if (ret != 0) {
-        LOGE("session_voice_set_config failed");
-        g_wait_wakeup_tone = 0;
-        return ret;
-    }
-
-    ret = session_voice_start_ex(preserve_tts_timeline);
-    if (ret != 0) {
-        LOGE("session_voice_start failed");
-        g_wait_wakeup_tone = 0;
-        return ret;
-    }
-
-    g_voice_session_active = 1;
-
-    if (!g_wait_wakeup_tone) {
-#if PCM_SEND_AFTER_CLOUD_CHAT_START_MS > 0
-        if (xTimerStart(g_pcm_send_en_timer, pdMS_TO_TICKS(20)) != pdPASS) {
-            LOGE("pcm send en timer start failed");
-            g_voice_session_active = 0;
-            return -1;
-        }
-#else
-        voice_pcm_send_enable();
-#endif
-    } else {
-        LOGI("wakeup session: wait for wakeup tone before audio upload");
-    }
-
-    voice_msg_pub(VOICE_MSG_CLOUD_SESSION_STARTING, NULL, 0);
-
-    return ret;
+    voice_start_request_t *request = voice_start_request_create(&voice_config, preserve_tts_timeline);
+    if (!request) return -1;
+    request->wait_wakeup_tone = config->wait_wakeup_tone != 0;
+    return voice_audio_start(request);
 }
 
 int voice_cloud_chat_stop(void)
 {
-    int ret;
-
-    ret = session_voice_cancel();
-    if (ret != 0) {
-        LOGE("session_voice_cancel failed");
-        return ret;
-    }
+    if (!cloud_init_done) return -1;
+    taskENTER_CRITICAL();
+    g_cancel_pending = true;
     g_voice_session_active = 0;
-    g_wait_wakeup_tone = 0;
+    g_cloud_started = false;
     voice_pcm_send_disable();
-
-    return ret;
+    taskEXIT_CRITICAL();
+    return 0;
 }
 
 int voice_cloud_chat_stop_local(void)
 {
-    int ret;
-
-    ret = voice_cloud_upload_audio_pause();
-    if (ret != 0) {
-        LOGE("voice chat local stop failed: %d", ret);
-        return ret;
-    }
-
+    if (!cloud_init_done) return -1;
+    taskENTER_CRITICAL();
     g_voice_session_active = 0;
-    g_wait_wakeup_tone = 0;
+    g_cloud_started = false;
+    voice_pcm_send_disable();
+    taskEXIT_CRITICAL();
     return 0;
 }
 
@@ -1832,20 +1893,22 @@ int voice_cloud_report_reply_interrupted(uint32_t playback_position_ms)
 
 int voice_cloud_chat_send_audio(uint8_t *data, int len)
 {
-    if (!g_record_stream_buffer) {
-        return -1;
+    if (!cloud_init_done || !data || len <= 0 || (len & 1)) return -1;
+    bool overflow = false;
+    uint32_t generation = 0;
+    taskENTER_CRITICAL();
+    /* 单工和半双工在录音入口丢弃应答语期间的音频，
+     * 避免将其缓存并在应答语结束后上传。 */
+    if (pcm_send_en && g_voice_session_active && !g_wait_wakeup_tone) {
+        if ((size_t)len > VOICE_AUDIO_FIFO_CAPACITY - g_record_fifo.used) {
+            overflow = true;
+            generation = g_audio_generation;
+        } else {
+            (void)voice_audio_fifo_write(&g_record_fifo, data, (size_t)len);
+        }
     }
-
-    /* The wakeup stream is produced continuously; never queue audio while upload is paused. */
-    if (!pcm_send_en) {
-        return 0;
-    }
-
-    if (xStreamBufferSend(g_record_stream_buffer, data, len, 0) == pdFALSE) {
-        LOGE("voice_cloud_chat_send_audio, xStreamBufferSend failed");
-        return -1;
-    }
-
+    taskEXIT_CRITICAL();
+    if (overflow) voice_audio_fail(generation);
     return 0;
 }
 
@@ -1943,74 +2006,30 @@ void voice_cloud_image_recognition_drop_pending_result(void)
 
 int voice_cloud_audio_recognition_start(void)
 {
-    int ret;
-
-    if (!cloud_init_done) {
-        return -1;
-    }
-
-    g_stream_text_generation++;
-    if (g_stream_text_generation == 0U) {
-        g_stream_text_generation = 1U;
-    }
-    voice_tts_timeline_reset(false, g_stream_text_generation, NULL);
-    
-    /* Disable audio sending first to prevent uploading wakeup word */
-    voice_pcm_send_disable();
-    
-    /* Reset stream buffer to clear any cached audio data including wakeup word */
-    xStreamBufferReset(g_record_stream_buffer);
-
-    session_voice_config_t voice_config = {
+    if (!cloud_init_done) return -1;
+    session_voice_config_t config = {
         .vad_enable = false,
-        .speex_size = 0,
         .aue = "ico",
         .inter_mode = SESSION_VOICE_INTER_MODE_ONESHOT,
-        .session_timeout_ms = 0,
-        .oneshot = false,
-        .words = NULL,
-        .words_cnt = 0,
     };
-
-    ret = session_voice_set_config(&voice_config);
-    if (ret != 0) {
-        LOGE("session_voice_set_config failed");
-        return ret;
-    }
-
-    ret = session_voice_start();
-    if (ret != 0) {
-        LOGE("session_voice_start failed");
-        return ret;
-    }
-
-    g_voice_session_active = 1;
-    g_wait_wakeup_tone = 0;
-
-#if PCM_SEND_AFTER_CLOUD_CHAT_START_MS > 0
-    if (xTimerStart(g_pcm_send_en_timer, pdMS_TO_TICKS(20)) != pdPASS) {
-        LOGE("pcm send en timer start failed");
-        g_voice_session_active = 0;
-        return -1;
-    }
-#else
-    voice_pcm_send_enable();
-#endif
-
-    voice_msg_pub(VOICE_MSG_CLOUD_SESSION_STARTING, NULL, 0);
-
-    return ret;
+    voice_start_request_t *request = voice_start_request_create(&config, false);
+    if (!request) return -1;
+    g_stream_text_generation++;
+    if (g_stream_text_generation == 0U) g_stream_text_generation = 1U;
+    voice_tts_timeline_reset(false, g_stream_text_generation, NULL);
+    return voice_audio_start(request);
 }
 
 int voice_cloud_audio_recognition_stop(void)
 {
-    if (!cloud_init_done) {
-        return -1;
+    if (!cloud_init_done) return -1;
+    taskENTER_CRITICAL();
+    if (g_voice_session_active && !g_audio_failed) {
+        pcm_send_en = 0;
+        g_end_audio_pending = true;
     }
-
-    voice_pcm_send_disable();
-
-    return session_voice_end_audio();
+    taskEXIT_CRITICAL();
+    return 0;
 }
 
 uint8_t *voice_token_get(void)

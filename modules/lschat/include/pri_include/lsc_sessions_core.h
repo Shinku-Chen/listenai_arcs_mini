@@ -257,6 +257,8 @@ int session_reply_interrupted(session_t *hdl, uint32_t sentence_index,
  * @retval 0： 成功
  */
 int session_send_bin(session_t *hdl, const uint8_t *data, uint32_t size);
+int session_send_bin_with_callback(session_t *hdl, const uint8_t *data, uint32_t size,
+                                  lisa_ws_send_complete_t complete, void *user);
 /**
  * @brief 主动中止上传数据
  * 一般用于客户端主动结束音频发送，云端会结束识别并进行对应的处理

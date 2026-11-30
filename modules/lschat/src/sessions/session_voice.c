@@ -34,6 +34,7 @@ typedef struct player_msg_s {
 	sessions_event_e evt;
 	void *data;
 	uint32_t size;
+	uint32_t rid;
 } session_voice_msg_t;
 
 typedef struct {
@@ -44,6 +45,8 @@ typedef struct {
 	lisa_queue_t *msg_que;
 	lisa_semaphore_t *sem_started;
 	volatile bool need_audio;
+	volatile bool accept_audio;
+	volatile uint32_t started_rid;
 	lisa_mutex_t *mutex;
 	char current_model_id[64]; /* 当前使用的模型ID */
 } session_voice_t;
@@ -79,8 +82,10 @@ static void voice_session_event_cb(sessions_event_e evt, void *data, uint32_t si
 	}
 	msg.size = size;
 	msg.evt = evt;
+	msg.rid = obj->ss->rid;
 
 	int ret = lisa_queue_push(obj->msg_que, &(msg), sizeof(session_voice_msg_t), 0);
+	if (ret != LISA_OK && msg.data) lisa_mem_free(msg.data);
 	CHECK_COND_RETURN(ret == LISA_OK, "queue push faild(ret = %d)", ret);
 }
 
@@ -96,8 +101,19 @@ static void session_voice_proc_thread(void *arg)
 			continue;
 		}
 
+		/* 回复时间轴可能在本轮交互结束后继续存在，但队列中的旧生命周期事件
+		 * 不能开启或关闭新一轮录音会话。 */
+		if ((msg.evt == SESSION_STARTED || msg.evt == SESSION_FINISH ||
+		     msg.evt == SESSION_TIMEOUT || msg.evt == SESSION_GOT_VAD ||
+		     msg.evt == SESSION_ERR_FRAME) && msg.rid != obj->ss->rid &&
+		    !(msg.evt == SESSION_TIMEOUT && obj->ss->rid == 0)) {
+			if (msg.data) lisa_mem_free(msg.data);
+			continue;
+		}
 		switch (msg.evt) {
 		case SESSION_STARTED:
+			if (!obj->accept_audio) break;
+			obj->started_rid = msg.rid;
 			obj->need_audio = true;
 			lisa_semaphore_give(obj->sem_started);
 			break;
@@ -311,9 +327,12 @@ int session_voice_start_ex(bool preserve_reply_sid)
 	SESSION_VOICE_LOCK(obj->mutex);
 
 	lisa_semaphore_reset(obj->sem_started);
+	obj->need_audio = false;
+	obj->accept_audio = true;
 
 	int ret = session_start_ex(obj->ss, NULL, preserve_reply_sid);
 	if (ret) {
+		obj->accept_audio = false;
 		SESSION_VOICE_UNLOCK(obj->mutex);
 		return LSC_ERR;
 	}
@@ -321,6 +340,7 @@ int session_voice_start_ex(bool preserve_reply_sid)
 	lisa_err_t err = lisa_semaphore_take(obj->sem_started, SEESION_VOICE_SYNC_TIMEOUT_MS);
 	if (err != LISA_OK) {
 		LISA_NLOGE("[%s] wait sem timeout", __FUNCTION__);
+		obj->accept_audio = false;
 		SESSION_VOICE_UNLOCK(obj->mutex);
 		return LSC_ERR;
 	}
@@ -335,6 +355,26 @@ int session_voice_start(void)
 	return session_voice_start_ex(false);
 }
 
+int session_voice_start_async_ex(bool preserve_reply_sid)
+{
+	session_voice_t *obj = g_session_voice_obj;
+	CHECK_COND_RETURN_VAL(obj, LSC_INVALID_STATE, "not init");
+	SESSION_VOICE_LOCK(obj->mutex);
+	obj->need_audio = false;
+	obj->accept_audio = true;
+	lisa_semaphore_reset(obj->sem_started);
+	int ret = session_start_ex(obj->ss, NULL, preserve_reply_sid);
+	if (ret != LSC_OK) obj->accept_audio = false;
+	SESSION_VOICE_UNLOCK(obj->mutex);
+	return ret;
+}
+
+bool session_voice_is_started(void)
+{
+	session_voice_t *obj = g_session_voice_obj;
+	return obj && obj->accept_audio && obj->need_audio && obj->started_rid == obj->ss->rid;
+}
+
 int session_voice_cancel(void)
 {
 	session_voice_t *obj = g_session_voice_obj;
@@ -342,6 +382,8 @@ int session_voice_cancel(void)
 
 	SESSION_VOICE_LOCK(obj->mutex);
 
+	obj->need_audio = false;
+	obj->accept_audio = false;
 	int ret = session_cancel(obj->ss);
 	if (ret) {
 		SESSION_VOICE_UNLOCK(obj->mutex);
@@ -380,7 +422,7 @@ int session_voice_send_audio(uint8_t *data, uint32_t size)
 		2 单工模式下，接收到vaded帧后，上传音频无效
 		3 全双工模式下，接收到finished帧后，上传音频无效
 	*/
-	if (obj->need_audio == false) {
+	if (!session_voice_is_started()) {
 		return LSC_INVALID_STATE;
 	}
 
@@ -400,6 +442,41 @@ int session_voice_send_audio(uint8_t *data, uint32_t size)
 	} while (reminds_size > 0);
 
 	return LSC_OK;
+}
+
+typedef struct {
+	lisa_semaphore_t *done;
+	int result;
+} session_voice_audio_write_t;
+
+static void session_voice_audio_written(int result, void *user)
+{
+	session_voice_audio_write_t *write = user;
+	write->result = result == LISA_WS_OK ? LSC_OK : LSC_ERR;
+	lisa_semaphore_give(write->done);
+}
+
+int session_voice_send_audio_sync(uint8_t *data, uint32_t size)
+{
+	session_voice_t *obj = g_session_voice_obj;
+	if (!session_voice_is_started()) return LSC_INVALID_STATE;
+	if (!data || !size || size > AUDIO_SEND_DATA_MAX_SIZE) return LSC_ERR;
+	session_voice_audio_write_t write = {
+		.done = lisa_semaphore_create(1),
+		.result = LSC_ERR,
+	};
+	if (!write.done) return LSC_NO_MEM;
+	lisa_semaphore_reset(write.done);
+	int ret = session_send_bin_with_callback(obj->ss, data, size,
+	                                        session_voice_audio_written, &write);
+	if (ret == LSC_OK) {
+		/* 数据发送完成或被丢弃前，队列一直持有回调，因此栈上的上下文必须保持有效。
+		 * 等待期间不持有会话互斥锁或会话核心互斥锁。 */
+		lisa_semaphore_take(write.done, LISA_WAIT_FOREVER);
+		ret = write.result;
+	}
+	lisa_semaphore_delete(write.done);
+	return ret;
 }
 
 int session_voice_end_audio(void)

@@ -22,6 +22,8 @@ apps/factorytest/config.yaml
 # GitLab exposes these generated reports at the artifact root.
 /report.html
 /测试结果.xlsx
+/固件测试结果.xlsx
+/test-run.json
 /junit.xml
 /results.json
 /preflight.json

@@ -21,6 +21,11 @@ __attribute__((weak)) const char *lsc_get_nlu_custom_mode(void)
 	return NULL;
 }
 
+__attribute__((weak)) const char *lsc_get_nlu_custom_netease_access_token(void)
+{
+	return NULL;
+}
+
 __attribute__((weak)) bool lsc_get_nlu_custom_miniapp(char *id, size_t id_size,
 									char *version, size_t version_size)
 {
@@ -585,6 +590,23 @@ static char *session_build_start_frame(uint32_t rid, session_params_t *cfg, uint
 		cJSON_AddStringToObject(custom, "userID", "");
 	}
 	cJSON_AddItemToObject(nlu_properties, "custom", custom);
+	{
+		const char *netease_token = lsc_get_nlu_custom_netease_access_token();
+		size_t netease_token_len = netease_token ? strlen(netease_token) : 0;
+		int netease_custom_added = 0;
+		if (netease_token_len > 0) {
+			cJSON *netease = cJSON_CreateObject();
+			if (!netease || !cJSON_AddStringToObject(netease, "access_token", netease_token)) {
+				cJSON_Delete(netease);
+				cJSON_Delete(root);
+				return NULL;
+			}
+			cJSON_AddItemToObject(custom, "netease", netease);
+			netease_custom_added = 1;
+		}
+		LISA_NLOGI("start custom netease: present=%d access_len=%u",
+			   netease_custom_added, (unsigned)netease_token_len);
+	}
 	const char *mode = lsc_get_nlu_custom_mode();
 	if (mode && mode[0] && !cJSON_AddStringToObject(custom, "mode", mode)) {
 		cJSON_Delete(root);
@@ -896,6 +918,20 @@ int session_send_bin(session_t *hdl, const uint8_t *data, uint32_t size)
 	}
 
 	return LSC_OK;
+}
+
+int session_send_bin_with_callback(session_t *hdl, const uint8_t *data, uint32_t size,
+                                  lisa_ws_send_complete_t complete, void *user)
+{
+	sessions_core_t *core = g_sessions_core_obj;
+	lisa_mutex_lock(core->lock, LISA_WAIT_FOREVER);
+	int ret = LSC_INVALID_STATE;
+	if (core->cur_session == hdl && !lsc_is_network_suspended()) {
+		ret = lisa_ws_send_binary_with_callback(core->conn->ws_hdl, data, size, complete, user);
+		ret = ret == LISA_WS_OK ? LSC_OK : LSC_ERR;
+	}
+	lisa_mutex_unlock(core->lock);
+	return ret;
 }
 
 int session_end(session_t *hdl)

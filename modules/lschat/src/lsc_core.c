@@ -12,6 +12,7 @@
 #include "lisa_mutex.h"
 #include "lisa_log.h"
 #include "lisa_http.h"
+#include "HTTPCUsr_api.h"
 #include "cJSON.h"
 #include "lsc_config.h"
 
@@ -1020,4 +1021,169 @@ const char *get_lsc_jwt_token(void)
 
 	LISA_NLOGI("获取到LSC JWT令牌，长度: %d", strlen(lsc->auth_token));
 	return lsc->auth_token;
+}
+
+typedef struct {
+	char *buf;
+	size_t size;
+	size_t len;
+	bool overflow;
+} lsc_netease_http_ctx_t;
+
+static void lsc_netease_on_data(lisa_http_data_t *data)
+{
+	lsc_netease_http_ctx_t *ctx = data ? (lsc_netease_http_ctx_t *)data->user : NULL;
+	if (!ctx || !data->buf || data->len <= 0) return;
+	if (ctx->len + data->len >= ctx->size) { ctx->overflow = true; return; }
+	memcpy(ctx->buf + ctx->len, data->buf, data->len);
+	ctx->len += data->len;
+	ctx->buf[ctx->len] = '\0';
+}
+
+/* HTTPC expects a callback here, despite lisa_http_request_t's pointer type. */
+static void *lsc_netease_headers(void)
+{
+	static char headers[HEADER_MAX_LENGTH];
+	/* HTTPC parses callback headers using '&', then adds CRLF itself.
+	 * A raw trailing CRLF would terminate headers before the JSON body. */
+	const char *token = g_lsc_obj ? g_lsc_obj->auth_token : NULL;
+	if (!token || !token[0] || snprintf(headers, sizeof(headers),
+		"Authorization:Bearer %s&Content-Type:application/json", token) >= sizeof(headers))
+		return NULL;
+	return headers;
+}
+
+/* Local adapter exposes HTTP status without changing the shared SDK ABI.
+ * Never log authorization headers, signed URLs or response bodies. */
+static int netease_http_request(lisa_http_request_t *req, const char *stage)
+{
+    HTTPParameters *params = lisa_mem_calloc(1, sizeof(*params));
+    HTTP_CLIENT info = {0};
+    lsc_netease_http_ctx_t *ctx = req->user;
+    int ret = -1;
+    const char *phase = "open";
+    if (!params) return -1;
+    if (strlen((char *)req->url) >= sizeof(params->Uri)) goto done;
+    strcpy(params->Uri, (char *)req->url);
+    params->HttpVerb = req->method == LISA_HTTP_POST ? VerbPost : VerbGet;
+    params->pData = req->body;
+    params->pLength = req->body_len;
+    params->nTimeout = 8; /* HTTPC uses seconds, not lisa_http's documented ms. */
+    ret = HTTPC_open(params);
+    if (ret) goto done;
+    phase = "request";
+    ret = HTTPC_request(params, (HTTP_CLIENT_GET_HEADER)req->headers);
+    if (ret) goto done;
+    phase = "headers";
+    ret = HTTPC_get_request_info(params, &info);
+    if (ret) goto done;
+    phase = "read";
+    for (;;) {
+        char chunk[512];
+        UINT32 received = 0;
+        ret = HTTPC_read(params, chunk, sizeof(chunk), &received);
+        if (received) {
+            lisa_http_data_t data = {chunk, received, ctx};
+            lsc_netease_on_data(&data);
+        }
+        if (ctx->overflow) { ret = -1; break; }
+        if (info.TotalResponseBodyLength && ctx->len >= info.TotalResponseBodyLength) { ret = 0; break; }
+        if (ret == HTTP_CLIENT_EOS) { ret = 0; break; }
+        if (ret || !received) { if (!ret) ret = -1; break; }
+    }
+    if (info.TotalResponseBodyLength && ctx->len != info.TotalResponseBodyLength) ret = -1;
+done:
+    LISA_NLOGW("netease %s: phase=%s transport=%d http=%u bytes=%u overflow=%d",
+               stage, phase, ret, (unsigned)info.HTTPStatusCode, (unsigned)ctx->len, ctx->overflow);
+    if (params->pHTTP) HTTPC_close(params);
+    lisa_mem_free(params);
+    if (ret || ctx->overflow || !ctx->len) return -1;
+    return info.HTTPStatusCode >= 200 && info.HTTPStatusCode < 300 ? 0 : -(int)info.HTTPStatusCode;
+}
+
+int lsc_netease_sign_url(const char *opi_cmd, const char *biz_content,
+						 const char *access_token, char *url, size_t url_size)
+{
+	lsc_t *lsc = g_lsc_obj;
+	/* Called from the 8 KB music callback stack. Keep request buffers on
+	 * the heap, private to this invocation (including overlapping requests). */
+	struct sign_buffers {
+		char endpoint[256];
+		char body[1800];
+		char response[4096];
+	} *buffers;
+	lsc_netease_http_ctx_t ctx = {0};
+	lisa_http_request_t req = {0};
+	cJSON *root = NULL, *data = NULL, *url_json = NULL;
+	const char *host;
+	int ret;
+
+	if (!lsc || !opi_cmd || !biz_content || !url || url_size == 0 || !lsc->auth_header) return -1;
+	url[0] = '\0';
+	buffers = lisa_mem_calloc(1, sizeof(*buffers));
+	if (!buffers) return -1;
+	ctx.buf = buffers->response;
+	ctx.size = sizeof(buffers->response);
+	switch (lsc->config ? lsc->config->device_mode : LSC_DEVICE_MODE_PROD) {
+	case LSC_DEVICE_MODE_STAGING: host = LSC_GET_HOST_STAGING_FROM_SERVER(lsc->config->server_config); break;
+	case LSC_DEVICE_MODE_INTEGRATION: host = LSC_GET_HOST_INTEGRATION_FROM_SERVER(lsc->config->server_config); break;
+	default: host = LSC_GET_HOST_FROM_SERVER(lsc->config ? lsc->config->server_config : NULL); break;
+	}
+	/* The signing API is HTTPS in staging, integration and production. */
+	snprintf(buffers->endpoint, sizeof(buffers->endpoint), "https://%s/v1/music/netease/sign", host);
+	if (access_token && access_token[0]) {
+		ret = snprintf(buffers->body, sizeof(buffers->body), "{\"opi_cmd\":\"%s\",\"biz_content\":%s,\"access_token\":\"%s\"}",
+				 opi_cmd, biz_content, access_token);
+	} else {
+		ret = snprintf(buffers->body, sizeof(buffers->body), "{\"opi_cmd\":\"%s\",\"biz_content\":%s}",
+				 opi_cmd, biz_content);
+	}
+	if (ret < 0 || (size_t)ret >= sizeof(buffers->body) || ret >= BODY_MAX_LENGTH) {
+		ret = -1;
+		goto cleanup;
+	}
+	req.method = LISA_HTTP_POST;
+	req.url = (uint8_t *)buffers->endpoint;
+	req.timeout = 8000;
+	req.body = buffers->body;
+	req.body_len = ret;
+	req.headers = (uint8_t *)lsc_netease_headers;
+	req.user = &ctx;
+	req.on_data = lsc_netease_on_data;
+	ret = netease_http_request(&req, "sign");
+	if (ret) goto cleanup;
+	root = cJSON_Parse(buffers->response);
+	data = root ? cJSON_GetObjectItem(root, "data") : NULL;
+	url_json = data ? cJSON_GetObjectItem(data, "url") : NULL;
+	if (!cJSON_IsString(url_json) || !url_json->valuestring || !url_json->valuestring[0] ||
+		strlen(url_json->valuestring) >= url_size) {
+        cJSON *code = root ? cJSON_GetObjectItem(root, "code") : NULL;
+        LISA_NLOGW("netease sign response invalid: json=%d code=%d url_length=%u capacity=%u",
+                   root != NULL, cJSON_IsNumber(code) ? code->valueint : -1,
+                   cJSON_IsString(url_json) ? (unsigned)strlen(url_json->valuestring) : 0, (unsigned)url_size);
+		ret = -1;
+		goto cleanup;
+	}
+	strcpy(url, url_json->valuestring);
+	/* Never log the signed URL: it contains the access token and signature. */
+	LISA_NLOGW("netease signed query ready: length=%u", (unsigned)strlen(url));
+	ret = 0;
+cleanup:
+	cJSON_Delete(root);
+	lisa_mem_free(buffers);
+	return ret;
+}
+
+int lsc_netease_get_json(const char *url, char *json, size_t json_size)
+{
+	lsc_netease_http_ctx_t ctx = { json, json_size, 0 };
+	lisa_http_request_t req = {0};
+	if (!url || strlen(url) >= URL_MAX_LENGTH || !json || json_size < 2) return -1;
+	json[0] = '\0';
+	req.method = LISA_HTTP_GET;
+	req.url = (uint8_t *)url;
+	req.timeout = 8000;
+	req.user = &ctx;
+	req.on_data = lsc_netease_on_data;
+	return netease_http_request(&req, "query");
 }

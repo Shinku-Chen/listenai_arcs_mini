@@ -281,6 +281,12 @@ static int _resolve_url(music_item_t *track)
     if (track->m_url[0] != '\0') {
         return 0;
     }
+    /* 网易云曲目的播放地址需要携带网易云 access token，并由
+     * voice_player_music.c 调用网易云专用 playurl 接口解析。不要先
+     * 走历史通用音乐接口，否则会以旧参数格式请求并返回 PARAM_ERROR。 */
+    if (track->m_source == 1) {
+        return 0;
+    }
     char url[256] = {0};
     int ret = lsc_music_request_url(track->mid, url);
     if (ret != 0 || url[0] == '\0') {

@@ -5,5 +5,5 @@ listenai_include_directories(
 )
 
 listenai_library_sources(
-    app_ble_common.c
+    app_ble_netcfg.c
 )

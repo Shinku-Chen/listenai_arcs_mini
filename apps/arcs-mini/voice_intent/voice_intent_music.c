@@ -56,9 +56,7 @@ static void music_intent_play_current(void)
     music_item_t track;
     if (voice_music_list_get_current(&track) == 0) {
         LOGI("MUSIC: play [%s]", track.m_name);
-        if (voice_player_play_music_url(track.m_url) != APP_PLAYER_OK) {
-            LOGW("MUSIC: play failed [%s]", track.m_name);
-        }
+        voice_player_music_play_track(&track);
     } else {
         LOGW("MUSIC: no current track to play");
     }
@@ -147,6 +145,7 @@ static void music_intent_on_resumed(void)
 
 static void music_intent_on_exit(void)
 {
+    voice_player_music_cancel_deferred();
     s_user_paused = false;
     xTimerStop(s_resume_timer, 0);
     if (miniapp_is_active()) {

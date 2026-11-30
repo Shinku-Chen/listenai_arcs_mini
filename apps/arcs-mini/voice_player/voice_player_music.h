@@ -1,6 +1,8 @@
 #ifndef VOICE_PLAYER_MUSIC_H
 #define VOICE_PLAYER_MUSIC_H
 
+#include "voice_music_list.h"
+
 /**
  * @file voice_player_music.h
  * @brief 在线音乐播放业务的应用内接口。
@@ -18,6 +20,9 @@ int voice_player_music_init(void);
  * @return APP_PLAYER_OK 成功，其他播放器错误码表示失败。
  */
 int voice_player_play_music_url(const char *url);
+void voice_player_music_play_track(const music_item_t *track);
+/* Invalidate queued automatic advancement before exiting or replacing music. */
+void voice_player_music_cancel_deferred(void);
 
 /**
  * @brief Publish the current track name and source for the UI.

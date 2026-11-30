@@ -14,6 +14,7 @@
 #include "lisa_ui_assets.h"
 
 #include "model_qrcode.h"
+#include "src/extra/libs/qrcode/qrcodegen.h"
 #include "voice_cloud.h"
 
 #ifdef LISA_UI_PLATFORM_ARCS
@@ -28,8 +29,7 @@
 #include "lisa_kv.h"
 #include "kv_user.h"
 #include "lisa_ui_invoke.h"
-#include "app_net_cfg.h"
-#include "app_ble_common.h"
+#include "app_ble_netcfg.h"
 #endif
 
 /**
@@ -63,6 +63,8 @@ static const char *DEFAULT_NOT_CONNECTED_TEXT = "当前网络未连接\n请使�
 static const char *DEFAULT_CONNECTED_TEXT = "请使用微信扫码修改配置";
 static const char *DEFAULT_OUT_OF_LIMIT_TEXT = "今日交互额度已用完";
 static const char *DEFAULT_OUT_OF_LIMIT_BOTTOM_TEXT = "微信扫码开通会员\n获取更多交互额度";
+static const char *NETEASE_LOGIN_TEXT = "请扫描二维码登录网易云音乐后再进行点播";
+static const char *NETEASE_LOGIN_BOTTOM_TEXT = "扫码登录网易云音乐\n登录后即可点播歌曲";
 static const char *DEFAULT_BIND_TEXT = "请使用微信扫码绑定";
 static const char *DEFAULT_AUTH_FAILED_TEXT = "设备认证失败";
 static const char *DEFAULT_AUTH_FAILED_BOTTOM_TEXT = "请联系设备提供方\n检查设备配置";
@@ -403,6 +405,11 @@ static void quota_qrcode_download_thread(void *arg)
         uint32_t p_len = sizeof(struct invoke_payload);
 
         LISA_UI_INVOKE_UI_ARG_PTR(p, p_len, {
+            /* A previous quota download must not replace a newer login QR. */
+            if (strcmp(g_qrcode_ctx.quota_err_code, "NeteaseLogin") == 0) {
+                lisa_ui_free(_invoke_p->img);
+                return;
+            }
             uint8_t *old_img = g_qrcode_ctx.quota_qrcode_img_raw;
             
             LISA_UI_LOGI("Set quota qrcode, img:0x%p, size: %u", _invoke_p->img, _invoke_p->len);
@@ -451,6 +458,54 @@ static void download_quota_qrcode_start(void)
     lisa_thread_create(&attr, quota_qrcode_download_thread, g_qrcode_ctx.quota_qrcode_url);
 }
 
+/* Encode the login link itself, never fetch it as an image. UI thread only. */
+static int generate_login_qrcode(const char *url)
+{
+    uint8_t temp[qrcodegen_BUFFER_LEN_FOR_VERSION(20)];
+    uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(20)];
+    if (!qrcodegen_encodeText(url, temp, qr, qrcodegen_Ecc_MEDIUM,
+                             1, 20, qrcodegen_Mask_AUTO, true)) return -1;
+    const int width = 148;
+    int modules = qrcodegen_getSize(qr);
+    int scale = width / (modules + 8); /* Four white modules on every side. */
+    if (!scale) return -1;
+    int margin = (width - modules * scale) / 2;
+    lv_color_t *pixels = lisa_ui_malloc(width * width * sizeof(lv_color_t));
+    if (!pixels) return -1;
+    for (int y = 0; y < width; ++y) {
+        for (int x = 0; x < width; ++x) {
+            bool inside = x >= margin && y >= margin &&
+                          x < margin + modules * scale && y < margin + modules * scale;
+            pixels[y * width + x] = inside &&
+                qrcodegen_getModule(qr, (x - margin) / scale, (y - margin) / scale) ?
+                lv_color_black() : lv_color_white();
+        }
+    }
+    lv_img_cache_invalidate_src(&g_qrcode_ctx.quota_qrcode_img);
+    if (g_qrcode_ctx.quota_qrcode_img_raw) lisa_ui_free(g_qrcode_ctx.quota_qrcode_img_raw);
+    g_qrcode_ctx.quota_qrcode_img_raw = (uint8_t *)pixels;
+    g_qrcode_ctx.quota_qrcode_img_raw_size = width * width * sizeof(lv_color_t);
+    memset(&g_qrcode_ctx.quota_qrcode_img, 0, sizeof(lv_img_dsc_t));
+    g_qrcode_ctx.quota_qrcode_img.header.cf = LV_IMG_CF_TRUE_COLOR;
+    g_qrcode_ctx.quota_qrcode_img.header.w = width;
+    g_qrcode_ctx.quota_qrcode_img.header.h = width;
+    g_qrcode_ctx.quota_qrcode_img.data = (uint8_t *)pixels;
+    g_qrcode_ctx.quota_qrcode_img.data_size = g_qrcode_ctx.quota_qrcode_img_raw_size;
+    return 0;
+}
+
+static void netease_login_result_handle(void *unused, uint32_t msg_id, void *data, uint32_t len, void *user_data)
+{
+    if (!data || !len || len > sizeof(g_qrcode_ctx.quota_message)) return;
+    char *message = data;
+    LISA_UI_INVOKE_UI_ARG_PTR(message, len, {
+        if (!model_qrcode_is_netease_login()) return;
+        snprintf(g_qrcode_ctx.quota_message, sizeof(g_qrcode_ctx.quota_message), "%s", _invoke_message);
+        strcpy(g_qrcode_ctx.quota_err_code, "NeteaseDone");
+        /* Keep the buffer alive until the presenter has detached the old image. */
+    });
+}
+
 static void voice_cloud_show_qrcode_handle(void *unused, uint32_t msg_id, void *data, uint32_t len,
                                           void *user_data)
 {
@@ -481,14 +536,16 @@ static void voice_cloud_show_qrcode_handle(void *unused, uint32_t msg_id, void *
             strncpy(url_buf, url_json->valuestring, sizeof(url_buf) - 1);
         }
 
+        if (err_code_json && err_code_json->valuestring) {
+            strncpy(err_code_buf, err_code_json->valuestring, sizeof(err_code_buf) - 1);
+        }
+
         if (message_json && message_json->valuestring) {
             strncpy(message_buf, message_json->valuestring, sizeof(message_buf) - 1);
         } else {
-            strncpy(message_buf, DEFAULT_OUT_OF_LIMIT_TEXT, sizeof(message_buf) - 1);
-        }
-
-        if (err_code_json && err_code_json->valuestring) {
-            strncpy(err_code_buf, err_code_json->valuestring, sizeof(err_code_buf) - 1);
+            strncpy(message_buf, strcmp(err_code_buf, "NeteaseLogin") == 0 ?
+                    NETEASE_LOGIN_TEXT : DEFAULT_OUT_OF_LIMIT_TEXT,
+                    sizeof(message_buf) - 1);
         }
 
         cJSON_Delete(json);
@@ -500,7 +557,8 @@ static void voice_cloud_show_qrcode_handle(void *unused, uint32_t msg_id, void *
 
         LISA_UI_LOGI("Parsed - url: %s, message: %s, err_code: %s", url_buf, message_buf, err_code_buf);
 
-        int ret = modify_qrcode_url(url_buf, g_qrcode_ctx.quota_qrcode_url,
+        bool login = strcmp(err_code_buf, "NeteaseLogin") == 0;
+        int ret = login ? generate_login_qrcode(url_buf) : modify_qrcode_url(url_buf, g_qrcode_ctx.quota_qrcode_url,
                                    sizeof(g_qrcode_ctx.quota_qrcode_url));
 
         if (ret == 0) {
@@ -513,8 +571,8 @@ static void voice_cloud_show_qrcode_handle(void *unused, uint32_t msg_id, void *
             g_qrcode_ctx.quota_err_code[sizeof(g_qrcode_ctx.quota_err_code) - 1] = '\0';
 
             g_qrcode_ctx.status = QR_STATUS_OUT_OF_LIMIT;
-            download_quota_qrcode_start();
-            LISA_UI_LOGI("Quota qrcode download started");
+            if (!login) download_quota_qrcode_start();
+            LISA_UI_LOGI("QR ready: mode=%s", login ? "local URL encoding" : "image download");
         } else {
             LISA_UI_LOGE("Failed to modify quota QR code URL");
         }
@@ -531,6 +589,7 @@ int model_qrcode_init(void)
     g_qrcode_ctx.initialized = true;
 #ifdef LISA_UI_PLATFORM_ARCS
     voice_msg_sub(VOICE_MSG_CLOUD_ROLE_SETTING_QRCODE, voice_cloud_role_setting_qrcode_handle, NULL);
+    voice_msg_sub(VOICE_MSG_CLOUD_NETEASE_LOGIN_RESULT, netease_login_result_handle, NULL);
     voice_msg_sub(VOICE_MSG_CLOUD_SHOW_QRCODE, voice_cloud_show_qrcode_handle, NULL);
     LISA_UI_LOGI("Subscribed to VOICE_MSG_CLOUD_SHOW_QRCODE");
 #endif
@@ -559,6 +618,12 @@ int model_qrcode_set_status(qrcode_status_t status)
     }
 }
 
+bool model_qrcode_is_netease_login(void)
+{
+    return strcmp(g_qrcode_ctx.quota_err_code, "NeteaseLogin") == 0;
+}
+
+
 int model_qrcode_get_quota_data(qrcode_data_t *data)
 {
     if (!data) {
@@ -573,7 +638,14 @@ int model_qrcode_get_quota_data(qrcode_data_t *data)
 
     data->status = QR_STATUS_OUT_OF_LIMIT;
     data->top_text = g_qrcode_ctx.quota_message[0] ? g_qrcode_ctx.quota_message : DEFAULT_OUT_OF_LIMIT_TEXT;
-    data->bottom_text = DEFAULT_OUT_OF_LIMIT_BOTTOM_TEXT;
+    data->bottom_text = strcmp(g_qrcode_ctx.quota_err_code, "NeteaseLogin") == 0 ?
+                        NETEASE_LOGIN_BOTTOM_TEXT : DEFAULT_OUT_OF_LIMIT_BOTTOM_TEXT;
+    if (strcmp(g_qrcode_ctx.quota_err_code, "NeteaseDone") == 0) {
+        data->top_text = g_qrcode_ctx.quota_message;
+        data->bottom_text = "单击返回";
+        data->qr_image = NULL;
+        return 0;
+    }
     data->qr_image = g_qrcode_ctx.quota_qrcode_img_raw ? &g_qrcode_ctx.quota_qrcode_img : NULL;
 
     LISA_UI_LOGI("Returning quota qrcode data, top_text: %s, bottom_text: %s, img: %p",

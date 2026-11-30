@@ -11,6 +11,7 @@ $Clean = $false
 $WarningsAsErrors = $false
 $Release = $false
 $VerboseBuild = $false
+$Board = ""
 $CMakeVars = New-Object System.Collections.Generic.List[string]
 
 $ArcsBaseDirName = "arcs-sdk"
@@ -22,6 +23,7 @@ function Show-Usage {
     Write-Host "使用方式: build.ps1 [选项]"
     Write-Host "选项:"
     Write-Host "  -S, --Source <path>    指定项目源码路径 (默认为当前脚本所在目录)"
+    Write-Host "  -DBOARD=<board>        必须显式指定版型"
     Write-Host "  -t, --target <target>  指定构建目标 (如 menuconfig)"
     Write-Host "  -C, --Clean            清理构建目录"
     Write-Host "  -B, --build <path>     构建输出目录"
@@ -115,13 +117,32 @@ for ($i = 0; $i -lt $RawArgs.Count; $i++) {
     } elseif (($arg -ceq "-h") -or ($arg -ceq "--help") -or ($arg -ceq "-Help") -or ($arg -ceq "/?")) {
         Show-Usage
     } elseif (($arg -ceq "-D") -or ($arg -ceq "--define")) {
-        $CMakeVars.Add("-D$(Get-RequiredArg $arg $indexRef $RawArgs)"); $i = $indexRef.Value
+        $define = Get-RequiredArg $arg $indexRef $RawArgs
+        if ($define -match '^BOARD=(.*)$') {
+            $Board = $Matches[1]
+            if ([string]::IsNullOrWhiteSpace($Board)) {
+                throw "-DBOARD 需要一个非空版型"
+            }
+        }
+        $CMakeVars.Add("-D$define"); $i = $indexRef.Value
     } elseif (($arg.Length -gt 2) -and $arg.StartsWith("-D", [System.StringComparison]::Ordinal)) {
+        $define = $arg.Substring(2)
+        if ($define -match '^BOARD=(.*)$') {
+            $Board = $Matches[1]
+            if ([string]::IsNullOrWhiteSpace($Board)) {
+                throw "-DBOARD 需要一个非空版型"
+            }
+        }
         $CMakeVars.Add($arg)
     } else {
         Write-Host "未知参数: $arg"
         Show-Usage
     }
+}
+
+if ([string]::IsNullOrWhiteSpace($Board)) {
+    Write-Host "错误: 必须通过 -DBOARD=<board> 显式指定版型后才能构建" -ForegroundColor Red
+    Show-Usage
 }
 
 if (-not [System.IO.Path]::IsPathRooted($ProjectPath)) {
@@ -131,6 +152,7 @@ $ProjectPath = Convert-ToCMakePath $ProjectPath
 
 Write-Host "Source: $ProjectPath"
 Write-Host "Target: $Target"
+Write-Host "Board : $Board"
 Write-Host "Clean : $Clean"
 
 if ((-not $env:LISTENAI_TOOLS_PATH) -or (-not $env:NUCLEI_TOOLCHAIN_PATH)) {

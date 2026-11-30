@@ -19,6 +19,9 @@ extern "C" {
  * NULL to omit nlu_properties.custom.mode. Called from the session task. */
 const char *lsc_get_nlu_custom_mode(void);
 
+/* Optional application-owned token added to nlu_properties.custom.netease. */
+const char *lsc_get_nlu_custom_netease_access_token(void);
+
 /* Copy the foreground miniapp identity for the current start frame. */
 bool lsc_get_nlu_custom_miniapp(char *id, size_t id_size,
 					char *version, size_t version_size);
@@ -250,6 +253,11 @@ int lsc_set_device_mode(lsc_device_mode_t device_mode);
  * @return 当前的JWT令牌，如果未认证则返回NULL
  */
 const char *get_lsc_jwt_token(void);
+
+/* Request a signed Haike URL through the ListenAI cloud API. */
+int lsc_netease_sign_url(const char *opi_cmd, const char *biz_content,
+						 const char *access_token, char *url, size_t url_size);
+int lsc_netease_get_json(const char *url, char *json, size_t json_size);
 /**
  * @}
  */

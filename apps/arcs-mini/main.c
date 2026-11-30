@@ -27,7 +27,9 @@
 #include "apps/llm/models/model_qrcode.h"
 #include "voice_cloud.h"
 #include "miniapp.h"
-#include "app_ble_common.h"
+#include "app_ble_netcfg.h"
+#include "mcp-tools/mcp_tool_netease_music.h"
+#include "netease_music_state.h"
 
 /* 被动网络提示的单次触发状态。 */
 static bool s_netcfg_tone_latched = false;
@@ -188,6 +190,10 @@ static void voice_cloud_auth_failed(void *unused, uint32_t msg_id, void *data, u
 
 static void voice_cloud_auth_success(void *unused, uint32_t msg_id, void *data, uint32_t len, void *user_data)
 {
+    netease_music_resume_pending_login();
+    if (netease_music_token_maintenance_start() != 0) {
+        LOGW("NetEase token maintenance could not be started");
+    }
     service_alarm_init();
     /* SD state must also be reconciled on modem-only devices. */
     (void)service_sd_music_init();

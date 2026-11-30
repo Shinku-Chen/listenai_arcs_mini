@@ -15,7 +15,8 @@ typedef enum {
 
 struct voice_cloud_chat_config {
     uint8_t full_duplex;
-    /* 非全双工唤醒会话在本地唤醒应答语完成前保持音频上传关闭。 */
+    /* 单工/半双工仅将唤醒应答音播完后的麦克风音频写入 FIFO。
+     * started 可先到；上传需同时满足应答音结束和 started 已收到。 */
     uint8_t wait_wakeup_tone;
     /* Keep an in-flight photo-result TTS timeline while starting silent barge-in. */
     uint8_t preserve_tts_timeline;
@@ -46,7 +47,11 @@ struct voice_cloud_connect_config {
 
 int voice_cloud_connect(struct voice_cloud_connect_config *config);
 int voice_cloud_disconnect(void);
+/* 立即受理本地录音会话，异步处理网络启动、应答和错误。
+ * 若配置了等待唤醒应答语，则仅接收应答语结束后的 PCM；
+ * 云端应答到达前，音频暂存在 FIFO 中。 */
 int voice_cloud_chat_start(struct voice_cloud_chat_config *config);
+/* 立即停止接收本地录音，并将云端取消请求加入待处理队列。 */
 int voice_cloud_chat_stop(void);
 int voice_cloud_chat_stop_local(void);
 int voice_cloud_report_reply_interrupted(uint32_t playback_position_ms);
@@ -66,5 +71,6 @@ int voice_cloud_is_connected(void);
 voice_cloud_state_t voice_cloud_get_state(void);
 int voice_cloud_is_device_unbound(void);
 int voice_cloud_is_session_active(void);
+/* 允许接收 PCM 时返回真；包括等待 started 的缓存阶段，不包括等待应答语阶段。 */
 int voice_cloud_is_uploading_audio(void);
 #endif

@@ -10,6 +10,7 @@ listenai_library_sources(
     service_sd_music.c
     service_power_policy.c
     service_screencap.c
+    netease_music_state.c
 )
 
 listenai_include_directories(

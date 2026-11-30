@@ -3,7 +3,7 @@
 
 #define TAG "button.blecfg"
 
-#include "app_ble_common.h"
+#include "app_ble_netcfg.h"
 #include "apps/llm/models/model_qrcode.h"
 #include "kv_user.h"
 #include "lisa_log.h"

@@ -18,7 +18,7 @@ extern "C" {
 #endif
 
 // Global default sizes
-#define HTTP_CLIENT_MAX_URL_LENGTH              512	// Maximum length for an HTTP Url parameter
+#define HTTP_CLIENT_MAX_URL_LENGTH              1024	// Maximum length for signed music URLs
 
 #define HTTP_CLIENT_CALLBACK_FUNC_MAX_SIZE 		(5)
 

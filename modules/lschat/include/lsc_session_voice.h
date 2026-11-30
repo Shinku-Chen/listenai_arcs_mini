@@ -234,6 +234,10 @@ int session_voice_remove_evt_callback(session_voice_event_cb_t cb);
  */
 int session_voice_start(void);
 int session_voice_start_ex(bool preserve_reply_sid);
+/* 发送 start 后不等待 started。调用方必须串行执行会话启动、取消和音频发送，
+ * 并在 session_voice_is_started() 返回真后才发送音频。 */
+int session_voice_start_async_ex(bool preserve_reply_sid);
+bool session_voice_is_started(void);
 
 /**
  * @brief 中止会话
@@ -266,6 +270,9 @@ int session_voice_reply_interrupted(uint32_t sentence_index,
  * @retval 0： 成功
  */
 int session_voice_send_audio(uint8_t *data, uint32_t size);
+/* 等待套接字写入完成，不等待远端确认。必须由专用上传任务调用，
+ * 不得在 WebSocket 回调或事件回调中调用。 */
+int session_voice_send_audio_sync(uint8_t *data, uint32_t size);
 
 /**
  * @brief 主动中止音频发送

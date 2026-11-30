@@ -11,6 +11,7 @@ listenai_library_sources(
     mcp_tool_image.c
     mcp_tool_duplex.c
     mcp_tool_sd_music.c
+    mcp_tool_netease_music.c
 )
 
 if(CONFIG_LOG_UPLOAD)

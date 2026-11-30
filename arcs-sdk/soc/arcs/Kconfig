@@ -12,6 +12,22 @@ config SOC_HAS_NPU
 		SoC 集成 NPU（神经网络处理单元）。
 		由具体型号的 defconfig 自动设置，无需手动开启。
 
+config CP_FIRMWARE_COMPAT
+	bool "Embed CP PSRAM range"
+	depends on ARCS_CP_CORE && !BOOT_STANDALONE
+	default y
+	help
+		The SDK linker writes the final CP PSRAM base and size into the image
+		header. No application source file or source-directory layout is required.
+		AP firmware can check this range before releasing the CP core.
+
+config CP_FIRMWARE_COMPAT_OFFSET
+	hex
+	default 0x180
+	depends on CP_FIRMWARE_COMPAT
+	help
+		Fixed offset from the CP application image base, shared with AP firmware.
+
 rsource "../common/Kconfig.mem.arcs"
 
 rsource "hal/Kconfig"

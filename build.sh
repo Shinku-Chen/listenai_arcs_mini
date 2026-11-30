@@ -6,6 +6,7 @@ usage() {
     echo "使用方式: $0 [选项]"
     echo "选项:"
     echo "  -S, --Source <path>    指定项目源码路径 (默认为当前脚本所在目录)"
+    echo "  -DBOARD=<board>        必须显式指定版型"
     echo "  -t, --target <target>  指定构建目标 (如 menuconfig)"
     echo "  -C, --Clean            清理构建目录"
     echo "  -B, --build            构建输出目录"
@@ -32,10 +33,12 @@ OUTPUT="build"
 WARNINGS_AS_ERRORS=false
 RELEASE=false
 VERBOSE=false
+BOARD=""
 ARCS_BASE_DIR_NAME="arcs-sdk"
 ARCS_DEV_TOOLS_DIR_NAME="listenai-dev-tools"
 ARCS_DEV_TOOL_TOOLCHAIN_DIR_NAME="gcc"
 ARCS_DEV_TOOL_LISTENAI_TOOLS_DIR_NAME="listenai-tools"
+declare -a CMAKE_VARS=()
 
 find_arcs_base() {
     local current_dir=$(cd "$(dirname "$0")" && pwd)
@@ -111,6 +114,15 @@ while [[ $# -gt 0 ]]; do
       RELEASE=true
       shift 1
       ;;
+    -DBOARD=*)
+      BOARD="${1#-DBOARD=}"
+      if [ -z "$BOARD" ]; then
+        echo "错误: -DBOARD 必须指定非空版型" >&2
+        usage
+      fi
+      CMAKE_VARS+=("$1")
+      shift 1
+      ;;
     -D*)
       CMAKE_VARS+=("$1")
       shift 1
@@ -122,8 +134,14 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [ -z "$BOARD" ]; then
+    echo "错误: 必须通过 -DBOARD=<board> 显式指定版型后才能构建" >&2
+    usage
+fi
+
 echo "Source: $PROJECT_PATH"
 echo "Target: $TARGET"
+echo "Board : $BOARD"
 echo "Clean : $CLEAN"
 
 if [ "$(uname)" = "Darwin" ]; then
@@ -182,9 +200,6 @@ fi
 if [ "$CLEAN" = true ]; then
     rm -rf "$OUTPUT"
 fi
-
-# Initialize CMAKE_VARS array if it doesn't exist
-declare -a CMAKE_VARS
 
 # Add warnings-as-errors flag if enabled
 if [ "$WARNINGS_AS_ERRORS" = true ]; then
