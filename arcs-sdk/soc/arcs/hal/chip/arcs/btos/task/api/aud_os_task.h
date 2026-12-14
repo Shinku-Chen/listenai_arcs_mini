@@ -46,8 +46,19 @@ enum aud_os_msg_id
     AUD_OS_RCV_DATA_EVT                                     = OS_MSG_ID(AUD, 0x10),
     AUD_OS_A2DP_CONNECTION_UPDATE_EVT                       = OS_MSG_ID(AUD, 0x11),
     AUD_OS_HFP_CONNECTION_UPDATE_EVT                        = OS_MSG_ID(AUD, 0x12),
-    AUD_OS_A2DP_MEDIA_RSP_EVT                               = OS_MSG_ID(AUD, 0x13),
+    AUD_OS_MEDIA_RSP_EVT                                    = OS_MSG_ID(AUD, 0x13),
+    AUD_OS_VOLUME_EVT                                       = OS_MSG_ID(AUD, 0x14),
+    AUD_OS_HFP_VOLUME_EVT                                   = OS_MSG_ID(AUD, 0x15),
+    AUD_OS_HFP_RING_EVT                                     = OS_MSG_ID(AUD, 0x16),
 };
+
+/* Terminal A2DP/HFP completion; data is the original application buffer. */
+typedef struct
+{
+    uint8_t conidx;
+    uint16_t status;
+    uint8_t *data;
+} bt_aud_media_rsp_t;
 
 /*
  * GLOBAL VARIABLE DECLARATIONS

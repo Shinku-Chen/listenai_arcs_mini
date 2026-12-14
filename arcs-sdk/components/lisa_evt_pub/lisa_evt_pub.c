@@ -86,6 +86,8 @@ int lisa_evt_publisher_has_subscriber(lisa_evt_publisher_t p, uint32_t evt)
 	return 0;
 }
 
+#define LISA_EVT_PUB_STACK_SNAPSHOT_MAX (16U)
+
 void lisa_evt_publisher_publish(lisa_evt_publisher_t p, uint32_t evt, void *data, uint32_t len)
 {
 	if (p == NULL) {
@@ -93,16 +95,41 @@ void lisa_evt_publisher_publish(lisa_evt_publisher_t p, uint32_t evt, void *data
 	}
 
 	struct lisa_evt_publisher *pub = (struct lisa_evt_publisher *)p;
+	lisa_evt_element_t stack_buf[LISA_EVT_PUB_STACK_SNAPSHOT_MAX];
+	lisa_evt_element_t *snapshot = stack_buf;
+	size_t count = 0U;
+	size_t capacity = LISA_EVT_PUB_STACK_SNAPSHOT_MAX;
+
 	lisa_mutex_lock(pub->lock, LISA_OS_WAIT_FOREVER);
+	size_t total = slist_size(pub->slist);
+	if (total > capacity) {
+		lisa_evt_element_t *heap_buf =
+			(lisa_evt_element_t *)lisa_mem_alloc(total * sizeof(lisa_evt_element_t));
+		if (heap_buf != NULL) {
+			snapshot = heap_buf;
+			capacity = total;
+		}
+	}
+
 	SLIST_FOREACH(el, pub->slist, {
 		lisa_evt_element_t *e = el;
 		uint8_t can_publish = pub->bit_ops ? (e->evt & evt) > 0 : (e->evt == evt);
-		if (e->cb && can_publish) {
-			e->cb(pub->bit_ops ? e->evt & evt : evt, data, len, e->user_data);
+		if (e->cb && can_publish && count < capacity) {
+			snapshot[count].evt = pub->bit_ops ? (e->evt & evt) : evt;
+			snapshot[count].cb = e->cb;
+			snapshot[count].user_data = e->user_data;
+			count++;
 		}
 	});
-
 	lisa_mutex_unlock(pub->lock);
+
+	for (size_t i = 0U; i < count; i++) {
+		snapshot[i].cb(snapshot[i].evt, data, len, snapshot[i].user_data);
+	}
+
+	if (snapshot != stack_buf) {
+		lisa_mem_free(snapshot);
+	}
 }
 
 int lisa_evt_publisher_evt_add(lisa_evt_publisher_t p, uint32_t evt, lisa_evt_publisher_cb_t cb,

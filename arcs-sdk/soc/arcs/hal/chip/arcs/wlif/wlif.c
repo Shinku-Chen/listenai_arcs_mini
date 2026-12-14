@@ -20,7 +20,7 @@
 #include "wifi_api.h"
 #include "wlif.h"
 #include "ipc.h"
-#include "ipc_master_wifi.h"
+#include "ipc_wifi_host.h"
 
 #define  WLIF_TX_LOCK()
 #define  WLIF_TX_UNLOCK()
@@ -137,7 +137,7 @@ static void wlif_rx_buf_free(void *net_buf)
     struct ipc_wifi_rxcfm entry;
 
     entry.data = net_buf;
-    ipc_master_wifi_rxcfm_push((void*)(&entry), sizeof(struct ipc_wifi_rxcfm));
+    ipc_wifi_host_rxcfm_push((void*)(&entry), sizeof(struct ipc_wifi_rxcfm));
 }
 
 /**
@@ -210,7 +210,7 @@ LWIP_FUNC_ATTR static void wlif_tx_req(net_if_t *net_if, void *buf,
     head->cfm_cb     = cfm_cb;
     head->cfm_cb_arg = cfm_cb_arg;
     entry.data       = (void*)tx_buf;
-    if (ipc_master_wifi_tx_push((void*)&entry, sizeof(struct ipc_wifi_txdesc)) < 0)
+    if (ipc_wifi_host_tx_push((void*)&entry, sizeof(struct ipc_wifi_txdesc)) < 0)
         wlif_tx_cfm(tx_buf, -1);
 }
 
@@ -315,7 +315,7 @@ static RTOS_TASK_FCT(wlif_start_task)
 {
     uint8_t mac_addr[6];
 
-    if (ipc_master_wait_linkup(WLIF_START_LINKUP_TIMEOUT))
+    if (ipc_link_wait_up(WLIF_START_LINKUP_TIMEOUT))
     {
         if (wifi_get_sta_mac(mac_addr) == LS_OK)
         {

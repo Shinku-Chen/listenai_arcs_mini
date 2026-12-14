@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.16)
+project(test_bt_hal C)
+
+set(CMAKE_C_STANDARD 99)
+list(APPEND CMAKE_PREFIX_PATH "/usr/local/lib/cmake")
+find_package(unity QUIET)
+if(NOT unity_FOUND)
+    message(FATAL_ERROR "Not found Unity package")
+endif()
+set(HAL_ROOT ../..)
+add_executable(tests test_bt_hal.c)
+target_include_directories(tests PRIVATE ${HAL_ROOT}/test/utils/unity_config ${HAL_ROOT}/test/utils/fff)
+target_link_libraries(tests unity::framework)

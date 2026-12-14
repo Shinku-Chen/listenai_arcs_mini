@@ -656,11 +656,7 @@ int32_t ipc_bus_mrpc_client_init(void)
     if (ipc_bus_mrpc_ep != NULL)
         return LS_OK;
 
-#ifdef CFG_AMP_IPC_MASTER
-    ipc_bus_mrpc_ep = mrpc_client_ep_init(IPC_CHAN_MASTER_MSG, IPC_CHAN_SLAVE_MSG, IPC_EP_MRPC_BUS_CLT, IPC_EP_MRPC_BUS_SRV);
-#else
-    ipc_bus_mrpc_ep = mrpc_client_ep_init(IPC_CHAN_SLAVE_MSG, IPC_CHAN_MASTER_MSG, IPC_EP_MRPC_BUS_CLT, IPC_EP_MRPC_BUS_SRV);
-#endif
+    ipc_bus_mrpc_ep = mrpc_client_ep_init(IPC_CHAN_MSG, IPC_CHAN_MSG, IPC_EP_MRPC_BUS_CLT, IPC_EP_MRPC_BUS_SRV);
 
     return (ipc_bus_mrpc_ep != NULL) ? LS_OK : LS_FAIL;
 #else

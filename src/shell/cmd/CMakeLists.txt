@@ -11,7 +11,7 @@ listenai_library_sources(
     # listen_cmd.c
     # log.c
     mic_bias.c
-    # player.c
+    player.c
     sd.c
     sys.c
     version.c

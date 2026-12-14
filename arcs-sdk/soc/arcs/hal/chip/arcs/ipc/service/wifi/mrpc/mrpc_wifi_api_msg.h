@@ -720,4 +720,15 @@ typedef struct
     uint8_t pmk[32];
 } mrpc_wifi_calc_pmk_resp_t;
 
+typedef struct
+{
+    struct mrpc_req_msg hdr;
+} mrpc_nv_selfcali_nv_addr_get_req_t;
+
+typedef struct
+{
+    struct mrpc_resp_msg hdr;
+    uint32_t addr;
+} mrpc_nv_selfcali_nv_addr_get_resp_t;
+
 #endif //__MRPC_WIFI_API_MSG_H__

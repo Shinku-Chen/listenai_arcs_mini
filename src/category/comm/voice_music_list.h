@@ -121,6 +121,13 @@ int voice_music_list_get_by_index(int index, music_item_t *out);
 int voice_music_list_get_current(music_item_t *out);
 
 /**
+ * @brief   仅读取当前播放曲目的元数据快照（不触发网络 URL 解析）
+ * @param   out 输出参数
+ * @return  0 成功，-1 失败（尚未播放或列表为空）
+ */
+int voice_music_list_peek_current(music_item_t *out);
+
+/**
  * @brief   获取下一首曲目（根据当前播放模式自动推进）
  * @param   out 输出参数
  * @return  0 成功，-1 失败（列表为空或无可播放曲目）

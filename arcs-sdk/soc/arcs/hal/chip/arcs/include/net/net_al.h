@@ -105,6 +105,16 @@ typedef struct netif_handle
 /// Prototype for a function to free a network buffer */
 typedef void (*net_buf_free_fn)(void *net_buf);
 
+struct net_wifi_wakeup_info
+{
+    const uint8_t *frame;
+    uint16_t frame_len;
+    uint16_t ethertype;
+};
+
+typedef void (*net_if_wifi_wakeup_cb_t)(const struct net_wifi_wakeup_info *info,
+                                        void *arg);
+
 typedef void (*cb_fhost_tx)(uint32_t frame_id, bool acknowledged, void *arg);
 
 typedef struct net_if_call_fun_t
@@ -123,7 +133,7 @@ struct net_tx_buf_head
     void *next;
     void *p_buf;
     uint8_t is_short;
-    uint8_t is_master_core;
+    uint8_t is_lwip_core;
     uint16_t buf_len;
     uint8_t tx_desc_rsv[NET_TX_BUF_DESC_LEN];
 };
@@ -287,6 +297,21 @@ void net_if_down(net_if_t *net_if);
  */
 int net_if_input(net_buf_rx_t *buf, net_if_t *net_if, void *addr, uint16_t len,
                  net_buf_free_fn free_fn);
+
+/**
+ ****************************************************************************************
+ * @brief Register the callback invoked before the first packet after a Wi-Fi wakeup.
+ *
+ * Register before starting Wi-Fi RX. Passing NULL unregisters the current callback.
+ * The callback runs in the network RX context and must return promptly.
+ *
+ * @param[in] cb  Callback function, or NULL to unregister
+ * @param[in] arg User argument passed to the callback
+ *
+ * @return 0
+ ****************************************************************************************
+ */
+int net_if_wifi_wakeup_cb_register(net_if_wifi_wakeup_cb_t cb, void *arg);
 
 /**
  ****************************************************************************************

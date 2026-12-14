@@ -18,13 +18,22 @@
  * INCLUDE FILES
  ****************************************************************************************
  */
-#if BT_WIFI_COEX
+#if defined(AT_TYPE_BT)
 #include "bt_config.h"
 #endif
 #include "ls_bt_type.h"
+#include "bt_ctrl_at.h"
 
 #include "btos_al.h"
 #include "os_task_init.h"
+
+#ifndef BT_MUSIC_SOURCE_SEND_DUMMY
+#define BT_MUSIC_SOURCE_SEND_DUMMY    (0)
+#endif
+
+#ifndef BT_HFP_CALL_SOURCE_DUMMY
+#define BT_HFP_CALL_SOURCE_DUMMY      (0)
+#endif
 
 /*
  * DEFINES
@@ -54,9 +63,7 @@
 #define CTE_TYPE_AOD_2US       (2)
 #define CTE_TYPE_NO_CTE        (0xFF)
 
- /// At identifier index
-#define BT_AT_FIRST(module) ((uint16_t)((module) << 8))
-#define BT_AT_CMD_ID(module, idx) (BT_AT_FIRST((BT_AT_MODULE_ID_ ## module)) + idx)
+ /// At identifier index: BT_AT_FIRST() / BT_AT_CMD_ID() live in bt_ctrl_at.h
 /// Maximum length of switching pattern
 #define BLE_MAX_SW_PAT_LEN     12
 
@@ -224,14 +231,7 @@ enum
     PAYL_USER_DEFINE, 
 };
 
-typedef enum
-{
-    BT_AT_MODULE_ID_IDLE = 0,
-    BT_AT_MODULE_ID_COMMON,
-    BT_AT_MODULE_ID_HOST,
-    BT_AT_MODULE_ID_CONTROLLER,
-    BT_AT_MODULE_ID_TEST,
-}bt_at_module_id;
+/// bt_at_module_id is defined in bt_ctrl_at.h
 
 enum bt_at_msg_id
 {
@@ -248,9 +248,44 @@ enum bt_at_msg_id
     BT_AT_HOST_BLE_SEC_PARAM                                    = BT_AT_CMD_ID(HOST, 0x03),
     BT_AT_HOST_BLE_ENC                                          = BT_AT_CMD_ID(HOST, 0x04),
     BT_AT_HOST_BLE_KEY_REPLY                                    = BT_AT_CMD_ID(HOST, 0x05),
-    BT_AT_HOST_BLE_ENC_DEV                                      = BT_AT_CMD_ID(HOST, 0x06),
-    BT_AT_HOST_BLE_ENC_CLEAR                                    = BT_AT_CMD_ID(HOST, 0x07),
+#if BT_MUSIC_SOURCE_SEND_DUMMY
+    BT_AT_HOST_BT_MUSIC_DUMMY_START                             = BT_AT_CMD_ID(HOST, 0x08),
+    BT_AT_HOST_BT_MUSIC_DUMMY_STOP                              = BT_AT_CMD_ID(HOST, 0x09),
+#endif
+#if BT_HFP_CALL_SOURCE_DUMMY
+    BT_AT_HOST_BT_HFP_DUMMY_RING                                = BT_AT_CMD_ID(HOST, 0x0A),
+    BT_AT_HOST_BT_HFP_DUMMY_ANSWER                              = BT_AT_CMD_ID(HOST, 0x0B),
+    BT_AT_HOST_BT_HFP_DUMMY_HANGUP                              = BT_AT_CMD_ID(HOST, 0x0C),
+#endif
+#if BT_STACK_PRESENT && BT_MUSIC_PRESENT
+    BT_AT_HOST_BT_AVRCP_CAP                                     = BT_AT_CMD_ID(HOST, 0x0D),
+    BT_AT_HOST_BT_AVRCP_VOLUME                                  = BT_AT_CMD_ID(HOST, 0x0E),
+    BT_AT_HOST_BT_AVRCP_LOCAL_VOLUME                            = BT_AT_CMD_ID(HOST, 0x0F),
+    BT_AT_HOST_BT_AVRCP_KEY                                     = BT_AT_CMD_ID(HOST, 0x10),
+    BT_AT_HOST_BT_AVRCP_NOTIFY                                  = BT_AT_CMD_ID(HOST, 0x11),
+    BT_AT_HOST_BT_AVRCP_PLAY_STATUS                             = BT_AT_CMD_ID(HOST, 0x12),
+    BT_AT_HOST_BT_AVRCP_META                                    = BT_AT_CMD_ID(HOST, 0x13),
+#endif
+#if BT_STACK_PRESENT && BT_CALL_PRESENT
+    BT_AT_HOST_BT_HFP_CALL_IN                                   = BT_AT_CMD_ID(HOST, 0x14),
+    BT_AT_HOST_BT_HFP_CALL_START                                = BT_AT_CMD_ID(HOST, 0x15),
+    BT_AT_HOST_BT_HFP_CALL_END                                  = BT_AT_CMD_ID(HOST, 0x16),
+    BT_AT_HOST_BT_HFP_SCO                                       = BT_AT_CMD_ID(HOST, 0x17),
+    BT_AT_HOST_BT_HFP_CODEC                                     = BT_AT_CMD_ID(HOST, 0x18),
+    BT_AT_HOST_BT_HFP_DTMF                                      = BT_AT_CMD_ID(HOST, 0x19),
+    BT_AT_HOST_BT_HFP_VR                                        = BT_AT_CMD_ID(HOST, 0x1A),
+    BT_AT_HOST_BT_HFP_CHLD                                      = BT_AT_CMD_ID(HOST, 0x1B),
+    BT_AT_HOST_BT_HFP_NREC                                      = BT_AT_CMD_ID(HOST, 0x1C),
+    BT_AT_HOST_BT_HFP_VOLUME                                    = BT_AT_CMD_ID(HOST, 0x1D),
+    BT_AT_HOST_BT_HFP_VOLUME_UP                                 = BT_AT_CMD_ID(HOST, 0x1E),
+    BT_AT_HOST_BT_HFP_VOLUME_DOWN                               = BT_AT_CMD_ID(HOST, 0x1F),
+#endif
 
+
+    BT_AT_HOST_PAIRED_LIST                                     = BT_AT_CMD_ID(HOST, 0x20),
+#if BT_STACK_PRESENT && BT_MUSIC_PRESENT
+    BT_AT_HOST_BT_AVDTP_FLOW_CTRL                              = BT_AT_CMD_ID(HOST, 0x22),
+#endif
 
     /// CONTROLLER AT CMD
     BT_AT_CONTROLLER_CMD                                        = BT_AT_CMD_ID(CONTROLLER, 0x00),
@@ -271,29 +306,7 @@ enum bt_at_msg_id
     BT_AT_CONTROLLER_BLE_DATA_LEN                               = BT_AT_CMD_ID(CONTROLLER, 0x0F),
 
 
-    /// TEST AT CMD
-    BT_AT_TEST_CMD                                              = BT_AT_CMD_ID(TEST, 0x00),
-    BT_AT_TEST_BLE_NONSIGNAL_TX                                 = BT_AT_CMD_ID(TEST, 0x01),
-    BT_AT_TEST_BLE_NONSIGNAL_RX                                 = BT_AT_CMD_ID(TEST, 0x02),
-    BT_AT_TEST_BLE_NONSIGNAL_END                                = BT_AT_CMD_ID(TEST, 0x03),
-    BT_AT_TEST_BT_DUT_MODE                                      = BT_AT_CMD_ID(TEST, 0x04),
-    BT_AT_TEST_BT_NONSIGNAL_TX                                  = BT_AT_CMD_ID(TEST, 0x05),
-    BT_AT_TEST_BT_NONSIGNAL_RX                                  = BT_AT_CMD_ID(TEST, 0x06),
-    BT_AT_TEST_BT_NONSIGNAL_DIS                                 = BT_AT_CMD_ID(TEST, 0x07),
-    BT_AT_TEST_BT_NONSIGNAL_RX_GET_DATA                         = BT_AT_CMD_ID(TEST, 0x08),
-    /// RF TEST TONE CMD
-    BT_AT_RF_TEST_TONE_START_CMD                                = BT_AT_CMD_ID(TEST, 0x09),
-    BT_AT_RF_TEST_TONE_STOP_CMD                                 = BT_AT_CMD_ID(TEST, 0x10),
-    /// BT HCI TEST MODE
-    BT_AT_BT_HCI_TEST_CMD                                       = BT_AT_CMD_ID(TEST, 0x11),
-
-    BT_AT_BT_SET_TX_POWER_CMD                                   = BT_AT_CMD_ID(TEST, 0x12),
-
-    BT_AT_BT_SET_EVT_FILTER_CMD                                 = BT_AT_CMD_ID(TEST, 0x13),
-
-    BT_AT_BT_SET_BD_ADDR_CMD                                    = BT_AT_CMD_ID(TEST, 0x14),
-
-    //BT_AT_BT_GET_BD_ADDR_CMD                                    = BT_AT_CMD_ID(TEST, 0x15),
+    /// TEST AT CMD identifiers are defined by enum bt_at_test_msg_id in bt_ctrl_at.h
 };
 
 
@@ -305,12 +318,38 @@ typedef struct
     char name[32];
 } device_name_result_t;
 
-typedef struct bt_at_cmd
+/// bt_at_cmd_t is defined in bt_ctrl_at.h
+
+#if BT_STACK_PRESENT && BT_MUSIC_PRESENT
+typedef struct
 {
-    uint16_t        at_id;
-    uint16_t        data_len;
-    uint8_t         data[__ARRAY_EMPTY];
-}bt_at_cmd_t;
+    uint8_t conidx;
+    uint8_t value;
+} bt_at_avrcp_value_t;
+
+typedef struct
+{
+    uint8_t conidx;
+    uint8_t key_type;
+    uint8_t key_id;
+    uint8_t key_value;
+} bt_at_avrcp_key_t;
+#endif
+
+#if BT_STACK_PRESENT && BT_CALL_PRESENT
+typedef struct
+{
+    uint8_t conidx;
+    uint8_t value;
+} bt_at_hfp_value_t;
+
+typedef struct
+{
+    uint8_t conidx;
+    uint8_t enable;
+    uint8_t value;
+} bt_at_hfp_sco_t;
+#endif
 
 /// Test mode parameters structure
 typedef struct ble_test_params
@@ -409,11 +448,7 @@ typedef struct ble_test_scan_en_cmd
     uint8_t scan_en;
 }ble_test_scan_en_cmd_t;
 
-typedef struct rf_test_tone_start_cmd
-{
-    uint16_t channel;
-    uint8_t power;
-}rf_test_tone_start_cmd_t;
+/// rf_test_tone_start_cmd_t is defined in bt_ctrl_at.h
 
 typedef struct bt_set_evt_filter_cmd
 {
@@ -426,15 +461,7 @@ typedef struct bt_set_evt_filter_cmd
 
 }bt_set_evt_filter_cmd_t;
 
-typedef struct rf_set_tx_power_cmd
-{
-    uint8_t power;
-}rf_set_tx_power_cmd_t;
-
-typedef struct bt_set_bd_addr_cmd
-{
-    struct out_bd_addr  bd_addr;;
-}bt_set_bd_addr_cmd_t;
+/// rf_set_tx_power_cmd_t / bt_set_bd_addr_cmd_t are defined in bt_ctrl_at.h
 
 typedef struct
 {
@@ -680,13 +707,21 @@ typedef struct
 
 
 
+enum atcmd_pair_operation
+{
+    ATCMD_PAIR_QUERY,
+    ATCMD_PAIR_DELETE,
+    ATCMD_PAIR_CLEAR,
+};
+
 typedef struct
 {
-    ///
-    uint8_t  type;
-    ///
-    struct   out_bd_addr bd_addr;
-}ble_enc_clear_t;
+    uint8_t classic;
+    uint8_t operation;
+    uint8_t addr[6];
+} atcmd_pair_req_t;
+
+uint8_t atcmd_paired_list_send(const atcmd_pair_req_t *params);
 
 
 
@@ -777,6 +812,7 @@ typedef struct
  */
 uint8_t atcmd_ble_init_send(uint8_t init);
 uint8_t atcmd_blename_send(uint8_t *name);
+uint8_t atcmd_ble_get_name(char *buf, uint8_t buf_len);
 uint8_t atcmd_ble_scan_param_send(ble_scan_params_t *params);
 uint8_t atcmd_ble_scan_send(ble_scan_t *params);
 uint8_t atcmd_ble_scan_rsp_data_send(ble_scan_rspdata_t *params);
@@ -791,7 +827,6 @@ uint8_t atcmd_ble_data_len_send(ble_data_len_t *params);
 uint8_t atcmd_ble_sec_param_send(ble_sec_param_t *params);
 uint8_t atcmd_ble_enc_send(ble_enc_t *params);
 uint8_t atcmd_ble_key_reply_send(ble_key_reply_t *params);
-uint8_t atcmd_ble_bt_enc_clear_send(ble_enc_clear_t *params);
 
 uint8_t atcmd_bt_inquiry_send(bt_inq_t *params);
 uint8_t atcmd_bt_conn_send(bt_conn_t *params);
@@ -806,6 +841,41 @@ uint8_t atcmd_ble_nonsignal_rx_send(uint8_t channel, uint8_t phy, uint8_t mod_id
 uint8_t atcmd_ble_nonsignal_end_send(void);
 uint8_t atcmd_bt_scan_send(uint8_t enable);
 uint8_t atcmd_bt_dutmode_send(uint8_t enable);
+#if BT_MUSIC_SOURCE_SEND_DUMMY
+uint8_t atcmd_bt_music_dummy_start_send(void);
+uint8_t atcmd_bt_music_dummy_stop_send(void);
+#endif
+#if BT_HFP_CALL_SOURCE_DUMMY
+uint8_t atcmd_bt_hfp_dummy_ring_send(void);
+uint8_t atcmd_bt_hfp_dummy_answer_send(void);
+uint8_t atcmd_bt_hfp_dummy_hangup_send(void);
+#endif
+#if BT_STACK_PRESENT && BT_MUSIC_PRESENT
+uint8_t atcmd_bt_avrcp_cap_send(uint8_t conidx);
+/* Enqueue test-only ACL RX control; nonzero means queued, not completed. */
+uint8_t atcmd_bt_avdtp_flow_ctrl_send(uint8_t conidx, uint8_t hold);
+uint8_t atcmd_bt_avrcp_volume_send(bt_at_avrcp_value_t *params);
+uint8_t atcmd_bt_avrcp_local_volume_send(bt_at_avrcp_value_t *params);
+uint8_t atcmd_bt_avrcp_key_send(bt_at_avrcp_key_t *params);
+uint8_t atcmd_bt_avrcp_notify_send(bt_at_avrcp_value_t *params);
+uint8_t atcmd_bt_avrcp_play_status_send(bt_at_avrcp_value_t *params);
+uint8_t atcmd_bt_avrcp_meta_send(bt_at_avrcp_value_t *params);
+#endif
+#if BT_STACK_PRESENT && BT_CALL_PRESENT
+uint8_t atcmd_bt_hfp_call_in_send(bt_at_hfp_value_t *params);
+uint8_t atcmd_bt_hfp_call_start_send(bt_at_hfp_value_t *params);
+uint8_t atcmd_bt_hfp_call_end_send(bt_at_hfp_value_t *params);
+uint8_t atcmd_bt_hfp_sco_send(bt_at_hfp_sco_t *params);
+uint8_t atcmd_bt_hfp_codec_send(bt_at_hfp_value_t *params);
+uint8_t atcmd_bt_hfp_dtmf_send(bt_at_hfp_value_t *params);
+uint8_t atcmd_bt_hfp_vr_send(bt_at_hfp_value_t *params);
+uint8_t atcmd_bt_hfp_chld_send(bt_at_hfp_value_t *params);
+uint8_t atcmd_bt_hfp_nrec_send(bt_at_hfp_value_t *params);
+uint8_t atcmd_bt_hfp_volume_send(bt_at_hfp_value_t *params);
+uint8_t atcmd_bt_hfp_volume_up_send(bt_at_hfp_value_t *params);
+uint8_t atcmd_bt_hfp_volume_down_send(bt_at_hfp_value_t *params);
+uint8_t atcmd_bt_hfp_ring_send(uint8_t enable);
+#endif
 uint8_t atcmd_hbt_open_send(uint8_t modes);
 uint8_t atcmd_hbt_close_send(uint8_t modes);
 uint8_t atcmd_hble_adv_start_send(uint8_t modes);
@@ -814,11 +884,14 @@ uint8_t atcmd_rf_test_tone_start_send(uint16_t channel, uint8_t power);
 uint8_t atcmd_rf_test_tone_stop_send();
 uint8_t atcmd_bt_hci_mode_send();
 uint8_t atcmd_bt_set_bd_addr(uint8_t *bd_addr);
+uint8_t atcmd_set_bt_testmode_send(uint8_t mode);
 
 void bt_at_cmd_msg_handle(bt_at_cmd_t* msg);
 bt_at_cmd_t *atcmd_msg_alloc( btos_event_t *ev, uint32_t size);
 uint8_t atcmd_bt_set_event_filter_send(uint8_t filter_type, uint8_t filter_con_type, uint8_t *con);
 
+uint8_t atcmd_bt_set_name_send(const char *name);
+uint32_t atcmd_bt_set_name_handler(bt_set_name_cmd_t *params);
 
 /// @} BT OS TASK
 #endif // BT_AT_IF_H_

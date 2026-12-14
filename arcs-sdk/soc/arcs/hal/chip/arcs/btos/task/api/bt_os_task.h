@@ -120,6 +120,7 @@ enum bt_os_msg_id
     BT_OS_BT_CONNECT_EVT                                    = OS_MSG_ID(BT, 0x43),
     BT_OS_BT_CONNECT_CANCEL_EVT                             = OS_MSG_ID(BT, 0x44),
     BT_OS_BT_DISCONNECT_EVT                                 = OS_MSG_ID(BT, 0x45),
+    BT_OS_BT_GET_PEER_INFO_EVT                              = OS_MSG_ID(BT, 0x46),
 
     /// A2DP
     BT_OS_A2DP_SEND_MEDIA_EVT                               = OS_MSG_ID(BT, 0x50),
@@ -139,11 +140,26 @@ enum bt_os_msg_id
 
     /// AVRCP
     BT_OS_AVRCP_PLAY_STATUS_SET_EVT                         = OS_MSG_ID(BT, 0x60),
+    BT_OS_AVRCP_PRESS_EVT                                   = OS_MSG_ID(BT, 0x61),
+    BT_OS_AVRCP_NOTIFY_EVT                                  = OS_MSG_ID(BT, 0x62),
+    BT_OS_AVRCP_META_EVT                                    = OS_MSG_ID(BT, 0x63),
+    BT_OS_AVRCP_SET_ABSOLUTE_VOLUME_EVT                     = OS_MSG_ID(BT, 0x64),
 
     /// GAP
     BT_OS_GAP_AUTH_REQ_EVT                                  = OS_MSG_ID(BT, 0x65),
     BT_OS_GAP_SAVE_LK_EVT                                   = OS_MSG_ID(BT, 0x66),
     BT_OS_BT_SET_ASIC_CVSD_EVT                              = OS_MSG_ID(BT, 0x67),
+
+    /// AVRCP local state
+    BT_OS_AVRCP_LOCAL_VOLUME_CHANGED_EVT                    = OS_MSG_ID(BT, 0x68),
+
+    /// Queued Classic profile control requests
+    BT_OS_A2DP_DISCONNECT_EVT                               = OS_MSG_ID(BT, 0x69),
+    BT_OS_A2DP_SUSPEND_EVT                                  = OS_MSG_ID(BT, 0x6a),
+    BT_OS_A2DP_ABORT_EVT                                    = OS_MSG_ID(BT, 0x6b),
+    BT_OS_A2DP_CLOSE_EVT                                    = OS_MSG_ID(BT, 0x6c),
+    BT_OS_A2DP_GET_CAPS_EVT                                 = OS_MSG_ID(BT, 0x6d),
+    BT_OS_A2DP_SET_CAPS_EVT                                 = OS_MSG_ID(BT, 0x6e),
 
     /// Audio HAL
     BT_OS_AUD_A2DP_SEND_START_EVT                           = OS_MSG_ID(BT, 0x70),
@@ -159,6 +175,21 @@ enum bt_os_msg_id
 
     /// AT test
     BT_OS_AT_SEND_EVT                                       = OS_MSG_ID(BT, 0x7a),
+
+    BT_OS_HFP_DISCONNECT_EVT                                = OS_MSG_ID(BT, 0x82),
+    BT_OS_HFP_CALL_ACCEPT_EVT                               = OS_MSG_ID(BT, 0x83),
+    BT_OS_HFP_CALL_END_EVT                                  = OS_MSG_ID(BT, 0x84),
+    BT_OS_HFP_SET_BVRA_EVT                                  = OS_MSG_ID(BT, 0x85),
+    BT_OS_HFP_SEND_DTMF_EVT                                 = OS_MSG_ID(BT, 0x86),
+    BT_OS_HFP_SET_VR_TEXT_EVT                               = OS_MSG_ID(BT, 0x87),
+    BT_OS_HFP_SET_NUM_EVT                                   = OS_MSG_ID(BT, 0x88),
+    BT_OS_HFP_SET_BTRH_EVT                                  = OS_MSG_ID(BT, 0x89),
+    BT_OS_HFP_SET_CHLD_EVT                                  = OS_MSG_ID(BT, 0x8a),
+    BT_OS_HFP_SET_NREC_EVT                                  = OS_MSG_ID(BT, 0x8b),
+    BT_OS_HFP_SET_SPEAKER_GAIN_EVT                          = OS_MSG_ID(BT, 0x8c),
+    BT_OS_HFP_GET_STATUS_EVT                                = OS_MSG_ID(BT, 0x8d),
+    BT_OS_HFP_SET_STATUS_EVT                                = OS_MSG_ID(BT, 0x8e),
+    BT_OS_HFP_SEND_RAW_DATA_EVT                             = OS_MSG_ID(BT, 0x8f),
 
     // IPC 
     BT_OS_IPC_HCI_H2C_SEND_EVT                              = OS_MSG_ID(BT, 0x80),

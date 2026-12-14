@@ -60,6 +60,18 @@ typedef struct
 typedef struct
 {
     struct mrpc_req_msg hdr;
+    off_t offset;
+    size_t size;
+} mrpc_flash_if_erase_page_req_t;
+
+typedef struct
+{
+    struct mrpc_resp_msg hdr;
+} mrpc_flash_if_erase_page_resp_t;
+
+typedef struct
+{
+    struct mrpc_req_msg hdr;
     bool enable;
 } mrpc_flash_if_write_protection_set_req_t;
 

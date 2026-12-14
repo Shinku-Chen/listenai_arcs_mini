@@ -24,26 +24,29 @@
 
 /*
  * REG_SYSRST_STATUS is W1C and AON-latched: bits stay set until software
- * writes 1 to clear. Boot reads it for reboot-cnt / cold-boot decisions
- * but does not clear, so the SDK takes ownership: SystemInit() calls
- * HAL_PMU_SnapshotResetCause() right after SystemInit_Copy() to latch
- * the value into RAM and clear the hardware register. Application code
- * then calls HAL_PMU_GetSysResetCause() to read the snapshot.
+ * writes 1 to clear. Each core snapshots it into local RAM. CP clears the
+ * shared register by default after its snapshot; AP leaves it intact so CP
+ * cannot lose the reset reason before taking its own snapshot.
  */
 static uint32_t s_sysrst_snapshot;
+static uint32_t s_aon_wdt_reset_cause;
 
 void HAL_PMU_SnapshotResetCause(void)
 {
+    s_aon_wdt_reset_cause =
+        IP_AON_WDT->REG_AON_WDT_IRQ_CAUSE.bit.WDT_RESET_OCURRED;
     s_sysrst_snapshot = IP_AON_CTRL->REG_SYSRST_STATUS.all;
+#if CONFIG_ARCS_CLEAR_SYS_RESET_REASON
     IP_AON_CTRL->REG_SYSRST_STATUS.all = s_sysrst_snapshot;
+#endif
 }
 
 /**
  * @brief Get the system reset cause captured at SystemInit.
  *
  * Returns the reset source latched at boot time. The hardware register
- * has been cleared by HAL_PMU_SnapshotResetCause(); this read returns
- * the cached snapshot.
+ * may have been cleared by HAL_PMU_SnapshotResetCause(), depending on
+ * CONFIG_ARCS_CLEAR_SYS_RESET_REASON; this read returns the cached snapshot.
  *
  * @return The reset source as defined in pmu_rstsrc_t.
  */
@@ -65,6 +68,24 @@ uint32_t HAL_PMU_GetSysResetCauseRaw(void)
     return s_sysrst_snapshot;
 }
 
+uint32_t HAL_PMU_GetAonWatchdogResetCause(void)
+{
+    return s_aon_wdt_reset_cause;
+}
+
+
+/**
+ * @brief Get the enabled wake-up cause bitmask.
+ *
+ * The AON wake-up status is latched independently of the current source
+ * enable state.  Only the intersection represents a valid enabled wake-up
+ * source for the current PM operation.
+ */
+uint32_t HAL_PMU_GetWakeUpCauseMask(void)
+{
+    return IP_AON_CTRL->REG_WAKEUP_ISR.all &
+           IP_AON_CTRL->REG_WAKEUP_ENABLE.all;
+}
 
 /**
  * @brief Get the wake-up cause.
@@ -76,7 +97,7 @@ uint32_t HAL_PMU_GetSysResetCauseRaw(void)
  *         Returns PMU_WAKEUP_NONE if no source is found.
  */
 pmu_wakeupsrc_t HAL_PMU_GetWakeUpCause(void){
-	uint32_t wakeupCause = IP_AON_CTRL->REG_WAKEUP_ISR.all;
+	uint32_t wakeupCause = HAL_PMU_GetWakeUpCauseMask();
 
 	if(wakeupCause != 0) {
 	    for (pmu_wakeupsrc_t src = PMU_WAKEUP_TIMER; src <= PMU_WAKEUP_GPIOB_09; src++) {
@@ -99,6 +120,7 @@ pmu_wakeupsrc_t HAL_PMU_GetWakeUpCause(void){
  */
 void HAL_PMU_ClearSysResetCause(void){
     s_sysrst_snapshot = 0;
+    s_aon_wdt_reset_cause = 0;
     IP_AON_CTRL->REG_SYSRST_STATUS.all = 0xFFFFFFFFU;
 }
 

@@ -43,16 +43,6 @@ void (*log_print_hook)(const char *, va_list) = tfp_vprintf;
 
 #define hal_SendByte(uart, byte_to_send)      uart->REG_RXTX_BUFFER.all = byte_to_send;
 
-/*
- * IPC log writer direction flag. Normally provided by the build system;
- * legacy builds that only define CFG_IPC_PRINT fall back to the historical
- * role-based direction (slave = writer).
- */
-#if !defined(CFG_IPC_PRINT_WRITER) && !defined(CFG_IPC_PRINT_READER) && \
-    defined(CFG_AMP_IPC_SLAVE) && (CFG_IPC_PRINT)
-#define CFG_IPC_PRINT_WRITER 1
-#endif
-
 #if defined(CFG_RTOS) && defined(CFG_AMP_IPC) && defined(CFG_IPC_PRINT_WRITER)
 extern int32_t ipc_dbg_output(char *string, int32_t len);
 #endif

@@ -7,8 +7,7 @@
 #include "wlif.h"
 #include "log_print.h"
 #include "shell_def.h"
-#include "ipc_master.h"
-#include "ipc_master_wifi.h"
+#include "ipc_wifi_host.h"
 #include "ls_wifi_type.h"
 #include "wifi_api.h"
 #include "ls_event.h"
@@ -152,7 +151,7 @@ int arcs_nvs_init(void)
  */
 int main(void)
 {
-    struct ipc_master_wifi_ops ipc_wifi_ops = {
+    struct ipc_wifi_host_ops ipc_wifi_ops = {
             .tx_data_cfm = wlif_tx_cfm,
             .rx_data = wlif_rx_buf_forward,
     };
@@ -165,8 +164,8 @@ int main(void)
     start_cp(AMP_CP_START_ADDRESS);
 
     ipc_mem_init();
-    ipc_master_init();
-    ipc_master_wifi_init(&ipc_wifi_ops);
+    ipc_link_init();
+    ipc_wifi_host_init(&ipc_wifi_ops);
 
 #if CFG_NVS
     arcs_nvs_init();

@@ -546,7 +546,17 @@ gm_api_sdc_platform_init(u32 sdc0_option, u32 sdc1_option, sdc_platform_setting_
     SDHost[SD_0].sd_detect[1] = NULL;
     SDHost[SD_0].reset_flag = 1;
 #if CFG_RTOS
-    SDHost[SD_0].sdio_dma_semaphore = xSemaphoreCreateBinary( );
+    if (SDHost[SD_0].sdio_dma_semaphore == NULL) {
+        SDHost[SD_0].sdio_dma_semaphore = xSemaphoreCreateBinary();
+        if (SDHost[SD_0].sdio_dma_semaphore == NULL) {
+            return ERR_SD_OTHER_ERROR;
+        }
+    } else {
+        /* Platform init is also used for resume/reprobe. No transfer is in
+         * flight here, so discard a stale completion without replacing and
+         * leaking the retained RTOS semaphore. */
+        (void)xSemaphoreTake(SDHost[SD_0].sdio_dma_semaphore, 0U);
+    }
     SDHost[SD_0].dma_transfer_data = 0;
 #endif
 //    }
@@ -563,7 +573,9 @@ gm_api_sdc_platform_init(u32 sdc0_option, u32 sdc1_option, sdc_platform_setting_
             SDHost[SD_0].module_sts |= SDHCI_MODULE_STS_SDIO_FORCE_3_3_V;
         SDHost[SD_0].sdio_app_init = NULL;
         SDHost[SD_0].sdcard_app_init = NULL;
-        sd_mutex_create(SD_0);
+        if (sd_mutex_create(SD_0) != 0) {
+            return ERR_SD_OTHER_ERROR;
+        }
 //        sd_mutex_lock(SD_0);
 //        ftsdc021_init(SD_0);
 //        sd_mutex_unlock(SD_0);

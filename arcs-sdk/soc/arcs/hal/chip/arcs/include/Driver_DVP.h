@@ -186,6 +186,16 @@ DVP_Uninitialize(void *pDvpDev);
 void DVP_Reset(void);
 
 /**
+ * @brief Resize a ready, stopped DVP receiver without resetting its clock domain.
+ * @param pDvpDev A pointer to the DVP device structure.
+ * @param width Frame width: a multiple of 8 for YUV422, otherwise 16.
+ * @param height Nonzero frame height in lines.
+ * @return CSK_DRIVER_OK on success, CSK_DRIVER_ERROR_BUSY unless ready, or
+ *         CSK_DRIVER_ERROR_PARAMETER for invalid dimensions or device.
+ */
+int32_t DVP_SetFrameSize(void *pDvpDev, uint16_t width, uint16_t height);
+
+/**
  * @brief Start the DVP to capture video frames.
  *
  * @param pDvpDev A pointer to the DVP device structure.

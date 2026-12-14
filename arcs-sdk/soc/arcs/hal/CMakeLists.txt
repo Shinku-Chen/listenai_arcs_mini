@@ -26,7 +26,11 @@ add_subdirectory(${ARCS_HAL_LIB_PATH}/chip/arcs/btos)
 add_subdirectory(${ARCS_HAL_LIB_PATH}/modules/profiles)
 add_subdirectory(${ARCS_HAL_LIB_PATH}/modules/audio)
 add_subdirectory(${ARCS_HAL_LIB_PATH}/modules/codec)
-add_subdirectory(${ARCS_HAL_LIB_PATH}/modules/segger_rtt)
+# SEGGER RTT 的上游代码已上移至主仓库 modules/segger_rtt（与 SoC 无关，
+# 两颗芯片共用），芯片相关的段放置见 soc/<chip>/segger_rtt_port/。
+# 本目录下的 modules/segger_rtt/ 源码保留但不再参与编译——若同时编译会与
+# 主仓库那份产生 _SEGGER_RTT 等符号的重复定义，链接失败。
+# add_subdirectory(${ARCS_HAL_LIB_PATH}/modules/segger_rtt)
 
 ##部分依赖组件头文件！！！
 listenai_include_directories(

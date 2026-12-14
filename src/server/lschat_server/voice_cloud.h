@@ -1,6 +1,7 @@
 #ifndef __LS_VOICE_SERVER_H__
 #define __LS_VOICE_SERVER_H__
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -73,4 +74,6 @@ int voice_cloud_is_device_unbound(void);
 int voice_cloud_is_session_active(void);
 /* 允许接收 PCM 时返回真；包括等待 started 的缓存阶段，不包括等待应答语阶段。 */
 int voice_cloud_is_uploading_audio(void);
+/* 启用或暂停云端 WebSocket 心跳保活（语音交互期间可暂停以减少 Wi-Fi 带宽竞争）。 */
+int voice_cloud_set_ws_heartbeat_enabled(bool enabled);
 #endif

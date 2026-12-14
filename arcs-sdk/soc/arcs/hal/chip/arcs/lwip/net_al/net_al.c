@@ -30,6 +30,7 @@
 #include "llc.h"
 #include "log_print.h"
 #include "rtos_al.h"
+#include "timers.h"
 #include "dma.h"
 #include "PSRAMManager.h"
 
@@ -53,13 +54,18 @@ static volatile bool l2_send_ack;
 static rtos_mutex     l2_mutex;
 static net_if_call_fun net_if_fun;
 static struct netif_handle net_if_handle;
+#if CONFIG_PM
+static net_if_wifi_wakeup_cb_t net_if_wifi_wakeup_cb;
+static void *net_if_wifi_wakeup_cb_arg;
+#endif
 #if PBUF_LINK_ENCAPSULATION_HLEN < NET_AL_TX_HEADROOM
 #error "PBUF_LINK_ENCAPSULATION_HLEN must be at least NET_AL_TX_HEADROOM"
 #endif
 
 static uint32_t net_keep_alive_period = NET_KEEP_ALIVE_PERIOD;
-static uint32_t net_keep_alive_period_current;
 static rtos_timer net_arp_timer_handle;
+static rtos_mutex net_keep_alive_mutex;
+static bool net_keep_alive_enabled;
 
 #ifdef TX_BUF_COPY
 rtos_queue net_tx_queue_buf;
@@ -528,7 +534,44 @@ int net_if_get_ip(net_if_t *net_if, uint32_t *ip, uint32_t *mask, uint32_t *gw)
     return 0;
 }
 
-LWIP_FUNC_ALIGN int net_if_input(net_buf_rx_t *buf, net_if_t *net_if, void *addr, uint16_t len, net_buf_free_fn free_fn)
+#if CONFIG_PM
+int net_if_wifi_wakeup_cb_register(net_if_wifi_wakeup_cb_t cb, void *arg)
+{
+    uint32_t protect = rtos_protect();
+
+    net_if_wifi_wakeup_cb_arg = arg;
+    net_if_wifi_wakeup_cb = cb;
+    rtos_unprotect(protect);
+
+    return 0;
+}
+
+static void net_if_notify_wifi_wakeup(const void *addr, uint16_t len)
+{
+    struct net_wifi_wakeup_info info = {0};
+    net_if_wifi_wakeup_cb_t cb;
+    void *cb_arg;
+    uint32_t protect;
+    const uint8_t *frame = addr;
+
+    protect = rtos_protect();
+    cb = net_if_wifi_wakeup_cb;
+    cb_arg = net_if_wifi_wakeup_cb_arg;
+    rtos_unprotect(protect);
+    if (!cb)
+        return;
+
+    info.frame = frame;
+    info.frame_len = len;
+    if (len >= 14)
+        info.ethertype = ((uint16_t)frame[12] << 8) | frame[13];
+
+    cb(&info, cb_arg);
+}
+#endif
+
+LWIP_FUNC_ALIGN int net_if_input(net_buf_rx_t *buf, net_if_t *net_if, void *addr,
+                                 uint16_t len, net_buf_free_fn free_fn)
 {
     struct pbuf *p = NULL;
 #ifdef WIFI_HOST_STANDALONE
@@ -556,6 +599,10 @@ LWIP_FUNC_ALIGN int net_if_input(net_buf_rx_t *buf, net_if_t *net_if, void *addr
     uint8_t *copy_addr = ((uint8_t *)copy_buf) + sizeof(net_buf_rx_t);
     memcpy(copy_addr, addr, len);
     copy_buf->custom_free_function = (pbuf_free_custom_fn)rtos_free;
+#if CONFIG_PM
+    if (buf->pbuf.flags & PBUF_FLAG_WIFI_WAKEUP)
+        net_if_notify_wifi_wakeup(copy_addr, len);
+#endif
     free_fn(buf);
 
     p = pbuf_alloced_custom(PBUF_RAW, len, PBUF_REF, copy_buf, copy_addr, len);
@@ -570,10 +617,13 @@ LWIP_FUNC_ALIGN int net_if_input(net_buf_rx_t *buf, net_if_t *net_if, void *addr
     {
         pbuf_free(p);
 #else
+#if CONFIG_PM
+    if (buf->pbuf.flags & PBUF_FLAG_WIFI_WAKEUP)
+        net_if_notify_wifi_wakeup(addr, len);
+#endif
     buf->custom_free_function = (pbuf_free_custom_fn)free_fn;
     p = pbuf_alloced_custom(PBUF_RAW, len, PBUF_REF, buf, addr, len);
     ASSERT_ERR(p != NULL);
-
     if (net_if->input(p, net_if))
     {
         free_fn(buf);
@@ -709,10 +759,10 @@ void net_init_done(void *arg)
     {
         head = (struct net_tx_buf_head *)&net_tx_buf_mem[i];
         head->is_short = 0;
-#if defined(CFG_AMP_IPC_TCPIP) && defined(CFG_AMP_IPC_MASTER)
-        head->is_master_core = 1;
+#if defined(CFG_AMP_IPC_MRPC_SERVER_LWIP)
+        head->is_lwip_core = 1;
 #else
-        head->is_master_core = 0;
+        head->is_lwip_core = 0;
 #endif
         ret = rtos_queue_write(net_tx_queue_buf, &head, 0, 0);
         ASSERT_ERR(ret == 0);
@@ -721,10 +771,10 @@ void net_init_done(void *arg)
     {
         head = (struct net_tx_buf_head *)&net_short_tx_buf_mem[i];
         head->is_short = 1;
-#if defined(CFG_AMP_IPC_TCPIP) && defined(CFG_AMP_IPC_MASTER)
-        head->is_master_core = 1;
+#if defined(CFG_AMP_IPC_MRPC_SERVER_LWIP)
+        head->is_lwip_core = 1;
 #else
-        head->is_master_core = 0;
+        head->is_lwip_core = 0;
 #endif
         ret = rtos_queue_write(net_tx_queue_short_buf, &head, 0, 0);
         ASSERT_ERR(ret == 0);
@@ -781,6 +831,11 @@ int net_init(net_if_call_fun *net_cb)
     if (rtos_mutex_create(&l2_mutex))
     {
         ASSERT_ERR(0);
+    }
+
+    if (net_keep_alive_mutex == NULL && rtos_mutex_create(&net_keep_alive_mutex))
+    {
+        return -1;
     }
 
     net_if_fun = *net_cb;
@@ -1205,7 +1260,7 @@ static void net_arp_announce(void)
     const ip4_addr_t *ipaddr;
 
     netif  = net_if_get(WIFI_VIF_STA_IDX);
-    if (netif_is_up(netif) && netif_is_link_up(netif))
+    if (netif != NULL && netif_is_up(netif) && netif_is_link_up(netif))
     {
         ipaddr = netif_ip4_addr(netif);
         net_etharp_send(netif, (struct eth_addr *)netif->hwaddr, &ethbroadcast,
@@ -1215,40 +1270,88 @@ static void net_arp_announce(void)
 
 static void net_keep_alive_cb(rtos_timer timer)
 {
-    net_arp_announce();
-    if (net_keep_alive_period_current != net_keep_alive_period)
+    (void)timer;
+    /* Serialize in-flight sends with stop. Timer commands below are always
+     * nonblocking, so the daemon never waits on its own command queue. */
+    rtos_mutex_lock(net_keep_alive_mutex);
+    if (net_keep_alive_enabled)
     {
-        net_keep_alive_period_current = net_keep_alive_period;
-        rtos_timer_schedule(timer, net_keep_alive_period_current);
+        net_arp_announce();
     }
+    rtos_mutex_unlock(net_keep_alive_mutex);
 }
 
 int32_t net_set_keep_alive_period(uint32_t period)
 {
-    net_keep_alive_period = period;
-
-    return 0;
+    int32_t ret = 0;
+    if (net_keep_alive_mutex == NULL || period == 0 || pdMS_TO_TICKS(period) == 0)
+    {
+        return -1;
+    }
+    rtos_mutex_lock(net_keep_alive_mutex);
+    if (net_keep_alive_enabled &&
+        xTimerChangePeriod(net_arp_timer_handle, pdMS_TO_TICKS(period), 0) != pdPASS)
+    {
+        ret = -1;
+    }
+    else
+    {
+        net_keep_alive_period = period;
+    }
+    rtos_mutex_unlock(net_keep_alive_mutex);
+    return ret;
 }
 
 int32_t net_enable_keep_alive(void)
 {
-    if (net_arp_timer_handle == NULL)
+    int32_t ret = 0;
+    if (net_keep_alive_mutex == NULL)
     {
-        net_arp_timer_handle = rtos_timer_create(NULL, true, 1, net_keep_alive_cb);
-        net_keep_alive_period_current = 1;
-        rtos_timer_start(net_arp_timer_handle);
+        return -1;
     }
-
-    return 0;
+    rtos_mutex_lock(net_keep_alive_mutex);
+    if (!net_keep_alive_enabled)
+    {
+        /* Reuse the same timer across sleep cycles. Configure the real period
+         * before starting; no 1 ms periodic callback or deferred period change. */
+        if (net_arp_timer_handle == NULL)
+        {
+            net_arp_timer_handle = rtos_timer_create(NULL, true, net_keep_alive_period, net_keep_alive_cb);
+        }
+        if (net_arp_timer_handle == NULL ||
+            xTimerChangePeriod(net_arp_timer_handle, pdMS_TO_TICKS(net_keep_alive_period), 0) != pdPASS)
+        {
+            ret = -1;
+        }
+        else
+        {
+            net_keep_alive_enabled = true;
+            net_arp_announce();
+        }
+    }
+    rtos_mutex_unlock(net_keep_alive_mutex);
+    return ret;
 }
 
 int32_t net_disable_keep_alive(void)
 {
-    if (net_arp_timer_handle != NULL)
+    int32_t ret = 0;
+    if (net_keep_alive_mutex == NULL)
     {
-        rtos_timer_stop(net_arp_timer_handle);
-        net_arp_timer_handle = NULL;
+        return 0;
     }
-
-    return 0;
+    rtos_mutex_lock(net_keep_alive_mutex);
+    if (net_keep_alive_enabled)
+    {
+        if (xTimerStop(net_arp_timer_handle, 0) != pdPASS)
+        {
+            ret = -1;
+        }
+        else
+        {
+            net_keep_alive_enabled = false;
+        }
+    }
+    rtos_mutex_unlock(net_keep_alive_mutex);
+    return ret;
 }

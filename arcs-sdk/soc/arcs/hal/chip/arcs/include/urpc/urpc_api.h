@@ -167,6 +167,7 @@ urpc_server_stub* urpc_mbox_get_server_stub(void);
 int8_t urpc_connect(urpc_client_stub* stub);
 
 int8_t urpc_trans_sync_client(urpc_client_stub* stub, urpc_frame* send, urpc_frame* recv);
+int8_t urpc_trans_sync_client_with_timeout(urpc_client_stub* stub, urpc_frame* send, urpc_frame* recv, uint32_t timeout);
 
 int8_t urpc_send_async_client(urpc_client_stub* stub, urpc_frame* frame);
 

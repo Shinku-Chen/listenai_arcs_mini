@@ -90,6 +90,14 @@
 #define HTTP_SEND_DISABLE_CONTENT_LENGTH_FLAG    0x1U
 
 /**
+ * @ingroup http_send_flags
+ * @brief Return from #HTTPClient_Send as soon as response headers and the first
+ * response body bytes have been received, rather than blocking to fill the
+ * entire response buffer on streaming responses.
+ */
+#define HTTP_SEND_STREAMING_RESPONSE_FLAG        0x2U
+
+/**
  * @defgroup http_request_flags HTTPRequestInfo_t Flags
  * @brief Flags for #HTTPRequestInfo_t.reqFlags.
  * These flags control what headers are written or not to the

@@ -9,35 +9,15 @@
 #include "mrpc.h"
 
 
-#ifdef CFG_AMP_IPC_MASTER
-#ifdef ipc_dbg
-#undef ipc_dbg
-#define ipc_dbg(...)
-#endif
-#endif
 
 
-
-#ifdef CFG_AMP_IPC_MASTER
-
+/* A request lands in our own queue; the reply lands in the peer queue. */
 #ifdef IPC_MSG_SEGMENT
-#define MAX_MRCP_REQ_MSG_SIZE          (IPC_MASTER_MSG_BUF_SIZE * IPC_MSG_SEGMENT_MAX)
-#define MAX_MRCP_RESP_MSG_SIZE         (IPC_SLAVE_MSG_BUF_SIZE * IPC_MSG_SEGMENT_MAX)
+#define MAX_MRCP_REQ_MSG_SIZE          (IPC_LOCAL_RX_MSG_BUF_SIZE * IPC_MSG_SEGMENT_MAX)
+#define MAX_MRCP_RESP_MSG_SIZE         (IPC_REMOTE_RX_MSG_BUF_SIZE * IPC_MSG_SEGMENT_MAX)
 #else
-#define MAX_MRCP_REQ_MSG_SIZE          IPC_MASTER_MSG_BUF_SIZE
-#define MAX_MRCP_RESP_MSG_SIZE         IPC_SLAVE_MSG_BUF_SIZE
-#endif
-
-#else
-
-#ifdef IPC_MSG_SEGMENT
-#define MAX_MRCP_REQ_MSG_SIZE          (IPC_SLAVE_MSG_BUF_SIZE * IPC_MSG_SEGMENT_MAX)
-#define MAX_MRCP_RESP_MSG_SIZE         (IPC_MASTER_MSG_BUF_SIZE * IPC_MSG_SEGMENT_MAX)
-#else
-#define MAX_MRCP_REQ_MSG_SIZE          (IPC_SLAVE_MSG_BUF_SIZE)
-#define MAX_MRCP_RESP_MSG_SIZE         (IPC_MASTER_MSG_BUF_SIZE)
-#endif
-
+#define MAX_MRCP_REQ_MSG_SIZE          IPC_LOCAL_RX_MSG_BUF_SIZE
+#define MAX_MRCP_RESP_MSG_SIZE         IPC_REMOTE_RX_MSG_BUF_SIZE
 #endif
 
 
@@ -61,6 +41,9 @@ static RTOS_TASK_FCT(mrpc_server_task)
         resp_msg->len    = sizeof(struct mrpc_resp_msg);
         msg              = (struct mrpc_req_msg*)desc.data;
 
+        service_type     = 0;
+        hdl_id           = 0;
+
 #ifdef IPC_MSG_SEGMENT
         if (desc.seg[0])
         {
@@ -75,14 +58,15 @@ static RTOS_TASK_FCT(mrpc_server_task)
                 {
                     memcpy(((uint8_t*)msg + len), ptr[i], IPC_GET_EPMSG_LEN(ptr[i]));
                     len += IPC_GET_EPMSG_LEN(ptr[i]);
-                    ipc_dbg("seg[%d]: %d\n", i, len);
+                    ipc_trace(IPC_LOG_DBG, "seg[%d]: %d\n", i, len);
                     i++;
                 } while ((i < (IPC_MSG_SEGMENT_MAX)) && (len < desc.hdr.total_len));
-                ipc_dbg("seg: %d\n", len);
+                ipc_trace(IPC_LOG_DBG, "seg: %d\n", len);
             }
             else
             {
-                ipc_dbg("MRPC: Too long %d\n", desc.hdr.total_len);
+                ipc_trace(IPC_LOG_ERR, "MRPC DROP oversized request: %u bytes > %u\n",
+                        desc.hdr.total_len, MAX_MRCP_REQ_MSG_SIZE);
                 goto END;
             }
         }
@@ -90,7 +74,7 @@ static RTOS_TASK_FCT(mrpc_server_task)
         service      = mrpc_env->services;
         service_type = msg->id >> 24;
         hdl_id       = msg->id & 0xFFF;
-        ipc_dbg("MRPC server rev: type=%d api_idx=(%d-1)\n", service_type, hdl_id);
+        ipc_trace(IPC_LOG_INFO, "MRPC server rev: type=%d api_idx=(%d-1)\n", service_type, hdl_id);
         if (hdl_id)
         {
             hdl_id -= 1;
@@ -102,7 +86,7 @@ static RTOS_TASK_FCT(mrpc_server_task)
                     {
                         if (service->handler[hdl_id])
                         {
-                            ipc_dbg("Hdl: %p\n", service->handler[hdl_id]);
+                            ipc_trace(IPC_LOG_DBG, "MRPC hdl: %p\n", service->handler[hdl_id]);
                             service->handler[hdl_id](msg, resp_msg, MAX_MRCP_RESP_MSG_SIZE);
                         }
                     }
@@ -119,7 +103,7 @@ END:
             ipc_msg_reply((uint16_t)desc.hdr.src_id.val, desc.hdr.dst_id.val,
                               desc.hdr.seq, resp_msg->len, (void*)resp_msg);
         }
-        ipc_dbg("End len %d status %d type %d id %d\n", resp_msg->len, resp_msg->status, service_type, hdl_id);
+        ipc_trace(IPC_LOG_INFO, "MRPC reply len %d status %d type %d id %d\n", resp_msg->len, resp_msg->status, service_type, hdl_id);
     }
 }
 

@@ -80,7 +80,8 @@ void bt_os_task(void *args)
         }
         //0:need to free, 1:donot free, maybe msg send from isr,msg_body is not malloc.
         //CLOGD("bt:%d,0x%x",msg_free, event.msg_body->msg_id);
-        if(msg_free)//if(event.msg_body->msg_id != BT_OS_NOTIFY_EVT)
+        /* BT notifications use the static scheduler message in bt_task_core. */
+        if(msg_free && event.msg_body->msg_id != BT_OS_NOTIFY_EVT)
         {
             btos_free(event.msg_body);
         }

@@ -118,6 +118,10 @@ struct dhcp
   /** acd struct */
   struct acd acd;
 #endif /* LWIP_DHCP_DOES_ACD_CHECK */
+#if LWIP_DNS && LWIP_DHCP_MAX_DNS_SERVERS
+  /* DNS belongs to this lease, even while another interface is default. */
+  ip_addr_t dns_servers[LWIP_DHCP_MAX_DNS_SERVERS];
+#endif
 };
 
 
@@ -134,6 +138,10 @@ void dhcp_inform(struct netif *netif);
 void dhcp_network_changed_link_up(struct netif *netif);
 
 u8_t dhcp_supplied_address(const struct netif *netif);
+/* Like other DHCP accessors, call with a live netif on the lwIP core. */
+const ip_addr_t *dhcp_get_dns_server(const struct netif *netif, u8_t index);
+/* Apply lease DNS only for a bound default netif; returns 1 when applied. */
+u8_t dhcp_apply_dns_servers(const struct netif *netif);
 /* to be called every minute */
 void dhcp_coarse_tmr(void);
 /* to be called every half second */

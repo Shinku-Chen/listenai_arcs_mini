@@ -1,24 +1,25 @@
 #ifndef __DPD_EST_LUNA_H__
 #define __DPD_EST_LUNA_H__
 
-#include "DpdEst.h"
-#include "luna_basic_math.h"
-#include "luna_complex_math.h"
+#ifndef __DPD_EST_H__
+typedef struct complexint32
+{
+    int32_t re;
+    int32_t im;
+}complexint32;
 
-void DcEstLuna(int32_t* in_re, int32_t* in_im, int32_t* dc_re, int32_t* dc_im);
-void LunaVectorSumI32O32(int32_t* in, int32_t* sum_value, int16_t size, int16_t shift);
-void SumComplex32Luna(int32_t* in_re, int32_t* in_im, int32_t* sum_value_re, int32_t* sum_value_im, int16_t size, int16_t shift);
-void LunaDotProdI32O32(int32_t* in1, int32_t* in2, int32_t* dot_value, int16_t size, int16_t shift);
-void LunaDotProdI32O64(int32_t* in1, int32_t* in2, int64_t* dot_value, int16_t size, int16_t shift);
-void CalculateDcEstLuna(int32_t* in_re, int32_t* in_im, complexint32* cDcEstRx);
-void CalculatePowerWithDcLuna(int32_t* in_re, int32_t* in_im, uint32_t* uPower);
-void DotComplex32Luna(int32_t* x_re, int32_t* x_im, int32_t* y_re, int32_t* y_im, int32_t* o_re, int32_t* o_im, int8_t y_conj_en, int16_t size, int16_t shift);
-void CalculateTimeEstLuna(int32_t* x_re, int32_t* x_im, int32_t* y_re, int32_t* y_im, uint8_t uTimeEstStartTx, uint8_t uTimeEstStartFb, uint16_t uTimeEstWinLen, uint8_t uTimeEstLen, int16_t* iIntDelay, int16_t* iFracDelay);
-void FbCompTimeLuna(int32_t* x_re, int32_t* x_im, int16_t iFracDelay);
-void CalculateGainEstLuna(int32_t* x_re, int32_t* x_im, int32_t* y_re, int32_t* y_im, uint8_t uTimeEstStart, uint16_t uTimeEstLen, complexint16* cGain);
-void FbCompGainLuna(int32_t* x_re, int32_t* x_im, complexint16 cGain);
-void TxIqEstLuna(int32_t* x_re, int32_t* x_im, int16_t iIntdelay, int16_t* iC21, int16_t* iC22);
-int16_t CalculateDpdParaLuna(int32_t* x_re, int32_t* x_im, int32_t* y_re, int32_t* y_im, uint8_t iOrder, uint8_t iMem, complexint16* cLegcyPara, complexint16* cParaEst, uint16_t iCalLen, uint8_t iIterNum, uint16_t uGainOffset);
-uint32_t CalculateParaLuna(complexint32* cCrossMartix, complexint16* cLegcyPara, complexint16* cParaEst, uint8_t iOrder, uint8_t iMem, uint8_t uIterNum, uint16_t uGainOffset);
-void CalculateCrossMatrixLuna(int32_t* x_re, int32_t* x_im, int32_t* y_re, int32_t* y_im, uint8_t iOrder, uint8_t iMem, uint16_t iCalLen, uint16_t iStartIdx, complexint32* cCrossMartix);
+typedef struct complexint16
+{
+    int16_t re;
+    int16_t im;
+}complexint16;
+
+typedef struct complexint64
+{
+    int64_t re;
+    int64_t im;
+}complexint64;
+#endif
+
+void luna_dpd_calc(complexint16 *iTxSignalVec, complexint16 *iFbSignalVec, complexint16 *cFbGain, int16_t *c21, int16_t *c22, complexint16 *cLegcyPara, complexint16 *cParaEst, int8_t pwr_idx, int8_t pwr_idx_iq, uint8_t iOrder, uint8_t iMem, uint8_t dpd_itr, uint8_t t);
 #endif

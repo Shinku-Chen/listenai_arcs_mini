@@ -228,7 +228,7 @@ void lsip_rccali_irq_handle(void)
 // if bt wakeup is triggered by software, should clean before enter sleep
 void hal_sw_trigger_clean(void)
 {
-
+    AON_CTRL_P->REG_POWER_WKUP_CTRL1.bit.EN_BT_OSCEN  =0;//en_bt_oscen :0:no care bt, 1: care bt
 }
 
 void ls_wakeup_start()

@@ -76,7 +76,6 @@ uint8_t app_find_sync_header(uint16_t in_len, uint8_t *in_data,int16_t *consume_
         consume_sync_len++;
     }
     *consume_len = consume_sync_len;
-    CLOGD("app_find_sync_header,in_len:%d,sync:%d", in_len, consume_sync_len);
     return status;
 }
 uint8_t app_sbc_dec(uint16_t in_len, uint8_t *in_data, uint16_t *out_len, uint8_t *out_data, int16_t *consume_len, uint8_t frame_num)
@@ -93,14 +92,31 @@ uint8_t app_sbc_dec(uint16_t in_len, uint8_t *in_data, uint16_t *out_len, uint8_
     uint32_t time1, time2;
     while(frame_cnt--)
     {
-    
+        if(in_len < 4)
+        {
+            *consume_len += in_len;
+            status = 0xff;
+            break;
+        }
+
         if(in_data[0] != 0x9c)
         {
             CLOGD("sbc input data err:0x%x,data:0x%x", in_data, (uint32_t)((in_data[3]<<24) | (in_data[2]<<16) | (in_data[1]<<8) | (in_data[0])));
-            app_find_sync_header(in_len, in_data, &data_consum_len);
+            if(app_find_sync_header(in_len, in_data, &data_consum_len) != 0)
+            {
+                *consume_len += data_consum_len;
+                status = 0xff;
+                break;
+            }
             in_len -= data_consum_len;
             in_data += data_consum_len;
             *consume_len += data_consum_len;
+            if(in_len < 4)
+            {
+                *consume_len += in_len;
+                status = 0xff;
+                break;
+            }
         }
         //time1 = bt_cur_time_us_get();
         data_consum_len = sbc_decode(sbc_env, in_data, in_len, sbc_out, SBC_MAX_DEC_OUT_LEN, (size_t *)&data_out_len);
@@ -108,9 +124,19 @@ uint8_t app_sbc_dec(uint16_t in_len, uint8_t *in_data, uint16_t *out_len, uint8_
         //CLOGD("sbc dec:consume:%d,remain_len:%d, outlen:%d, frame_cnt:%d,time:%d",data_consum_len, in_len, data_out_len, frame_cnt, time2 - time1);
         if(data_consum_len <= 0)
         {
+            int16_t resync_len = 0;
+
             CLOGD("sbc dec err");
-            ///remove this err data.
-            *consume_len += 32;
+            if(in_len > 1)
+            {
+                app_find_sync_header(in_len - 1, in_data + 1, &resync_len);
+                resync_len++;
+            }
+            else
+            {
+                resync_len = in_len;
+            }
+            *consume_len += resync_len;
             status = 0xff;
             break;
         }
@@ -131,7 +157,8 @@ uint8_t app_sbc_dec(uint16_t in_len, uint8_t *in_data, uint16_t *out_len, uint8_
             {
                 memcpy(out_data, resample_out_buf.buf, sbc_out_len);
                 resample_out_buf.data_len -= sbc_out_len;
-                memcpy(resample_out_buf.buf, resample_out_buf.buf + sbc_out_len, resample_out_buf.data_len);
+                memmove(resample_out_buf.buf, resample_out_buf.buf + sbc_out_len,
+                        resample_out_buf.data_len);
                 
                 in_len -= data_consum_len;
                 *consume_len += data_consum_len;
@@ -159,18 +186,17 @@ uint8_t app_sbc_stop(void)
 {
     CLOGD("app sbc stop!");
 
-#ifdef RESAMPLE_CONFIG
-    if(sbc_env->frequency == SBC_FREQ_44100)
-    {
-        AUD_FREE(resample_out_buf.buf);
-        resample_out_buf.buf = NULL;
-        resample_out_buf.buf_size = 0;
-        resample_out_buf.data_len = 0;
-    }
-#endif
-
     if(sbc_env)
     {
+#ifdef RESAMPLE_CONFIG
+        if(sbc_env->frequency == SBC_FREQ_44100)
+        {
+            AUD_FREE(resample_out_buf.buf);
+            resample_out_buf.buf = NULL;
+            resample_out_buf.buf_size = 0;
+            resample_out_buf.data_len = 0;
+        }
+#endif
         sbc_finish(sbc_env);
         AUD_FREE(sbc_env);
         sbc_env = NULL;

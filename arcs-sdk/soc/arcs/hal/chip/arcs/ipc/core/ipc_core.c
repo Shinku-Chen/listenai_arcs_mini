@@ -23,13 +23,54 @@
 
 static struct ipc_ccb *ipc_isr_eps[IPC_IRQ_MAX_NUM];
 
-static struct ipc_instance ipc_dev;
 
-#if (CFG_AMP_IPC_MASTER == 1)
-#define IPC_PEER_SIGNAL_CHAN               IPC_CHAN_SLAVE_SIGNAL
-#else
-#define IPC_PEER_SIGNAL_CHAN               IPC_CHAN_MASTER_SIGNAL
-#endif
+static struct ipc_env_tag ipc_env;
+
+/*
+ * Runtime log threshold. Starts at IPC_LOG_INFO: failures plus the upper
+ * layer's message flow, which is what someone chasing "my request never
+ * arrived" needs, without the core's per-buffer chatter.
+ */
+uint32_t ipc_log_level = IPC_LOG_ERR;
+
+void ipc_log_level_set(uint32_t level)
+{
+    /* Anything above the compile-time ceiling was never built, so clamp
+     * rather than pretend it can be turned on. */
+    ipc_log_level = (level > IPC_LOG_LEVEL_MAX) ? IPC_LOG_LEVEL_MAX : level;
+}
+
+uint32_t ipc_log_level_get(void)
+{
+    return ipc_log_level;
+}
+
+const char *ipc_log_level_name(uint32_t level)
+{
+    static const char *const names[] =
+    {
+        "none", "err", "warn", "info", "dbg", "verbose",
+    };
+
+    return (level < (sizeof(names) / sizeof(names[0]))) ? names[level] : "?";
+}
+/*
+ * What the far end of a ring is doing, in words.
+ *
+ * This is the difference between "the peer is keeping up and we were just
+ * unlucky" and "the peer stopped draining", which is the first thing anyone
+ * wants to know when a send times out.
+ */
+static const char *ipc_q_state_str(struct ipc_queue *vq)
+{
+    switch (ipc_queue_status_get(vq))
+    {
+    case IPC_QUEUE_STATUS_INIT: return "idle";
+    case IPC_QUEUE_STATUS_RX:   return "waiting";
+    case IPC_QUEUE_STATUS_BUSY: return "busy";
+    default:                    return "?";
+    }
+}
 
 inline static void ipc_lock(ipc_lock_t lock)
 {
@@ -52,7 +93,6 @@ inline static void ipc_unlock(ipc_lock_t lock)
  * When the remote endpoint failed to read data, it may enter a suspend state.
  * After sending, we query whether the remote endpoint needs an interrupt to wake up the task.
  *
- *
  */
 static bool ipc_chan_need_signal(struct ipc_ccb *ccb)
 {
@@ -71,7 +111,7 @@ static int32_t ipc_wait_rx_event(struct ipc_ccb *ccb, uint32_t timeout)
     ccb->priv->cb_param = ipc_platform_get_task_handle();
     __CPU_RELAX();
     ipc_queue_status_set(ccb->vq, IPC_QUEUE_STATUS_RX);
-    ipc_dbg("%s: %d\n", __func__, ccb->chan);
+    ipc_trace(IPC_LOG_VERBOSE, "%s: %d\n", __func__, ccb->chan);
 
     if (ipc_queue_empty(ccb->vq))
     {
@@ -86,18 +126,18 @@ static int32_t ipc_wait_rx_event(struct ipc_ccb *ccb, uint32_t timeout)
 
 IPC_FUNC_ATTR static int8_t ipc_irq_handler(uint32_t event, uint32_t status)
 {
-    int32_t chan;
+    int32_t irq;
     struct ipc_ccb *ccb;
 
 #ifdef IPC_STATS
-    ipc_dev.rx_irq_cnt++;
+    ipc_env.rx_irq_cnt++;
 #endif
 
     status = IPC_PLATFORM_IRQ_STATUS(status);
     while (status)
     {
-        chan = 31 - co_clz(status);
-        ccb  = ipc_isr_eps[chan];
+        irq = 31 - co_clz(status);
+        ccb = (irq < IPC_IRQ_MAX_NUM) ? ipc_isr_eps[irq] : NULL;
 
         if (ccb)
         {
@@ -106,7 +146,7 @@ IPC_FUNC_ATTR static int8_t ipc_irq_handler(uint32_t event, uint32_t status)
                 /*Let user task to process the data in user tasks*/
                 if (ccb->priv->callback)
                 {
-                    ipc_info("%s: cb:%p\n",__func__,ccb->priv->callback);
+                    ipc_trace(IPC_LOG_VERBOSE, "%s: cb:%p\n",__func__,ccb->priv->callback);
                     ccb->priv->callback(ccb, ccb->priv->cb_param);
                 }
             }
@@ -120,7 +160,7 @@ IPC_FUNC_ATTR static int8_t ipc_irq_handler(uint32_t event, uint32_t status)
                 struct ipc_epmsg *next;
 #endif
 
-                ipc_info("%s: cb:%p\n",__func__,ccb->priv->callback);
+                ipc_trace(IPC_LOG_VERBOSE, "%s: cb:%p\n",__func__,ccb->priv->callback);
                 /*Read data from the queue and call the user callback*/
                 while ((msg = (struct ipc_epmsg*)ipc_queue_get_ready_buffer(ccb->vq, NULL)))
                 {
@@ -167,7 +207,7 @@ IPC_FUNC_ATTR static int8_t ipc_irq_handler(uint32_t event, uint32_t status)
             }
         }
 
-        status &= ~(1 << chan);
+        status &= ~(1 << irq);
     }
 
     return 0;
@@ -214,7 +254,7 @@ IPC_FUNC_ATTR uint8_t* ipc_get_rbuffer(struct ipc_ccb *ccb, struct ipc_msg_desc 
             desc->seg[0] = NULL;
             do
             {
-                ipc_dbg("%s msg %p data %p idx %d\n", __func__, next, next->data, next->hdr.desc_idx);
+                ipc_trace(IPC_LOG_VERBOSE, "%s msg %p data %p idx %d\n", __func__, next, next->data, next->hdr.desc_idx);
 
                 ptr[i] = next->data;
                 desc->hdr.total_len += IPC_EPMSG_GET_LEN(next);
@@ -222,7 +262,7 @@ IPC_FUNC_ATTR uint8_t* ipc_get_rbuffer(struct ipc_ccb *ccb, struct ipc_msg_desc 
             } while ((++i < IPC_MSG_SEGMENT_MAX) && next);
             if (next != NULL)
             {
-                ipc_err("Err: invalid segment\n");
+                ipc_trace(IPC_LOG_ERR, "Err: invalid segment\n");
             }
 #else
             desc->data = msg->data;
@@ -246,7 +286,7 @@ int32_t ipc_free_rbuffer(struct ipc_ccb *ccb, uint8_t *buffer, int32_t size)
     do
     {
 #endif
-        ipc_dbg("free: idx %d\n", msg->hdr.desc_idx);
+        ipc_trace(IPC_LOG_VERBOSE, "free: idx %d\n", msg->hdr.desc_idx);
         ipc_queue_rx_free(ccb->vq, msg->hdr.desc_idx);
 #ifdef IPC_MSG_SEGMENT
         msg = msg->hdr.next;
@@ -324,7 +364,7 @@ IPC_FUNC_ATTR uint8_t *ipc_get_tbuffer(struct ipc_ccb *ccb, uint16_t *size, uint
             rtos_delay(delay);
             time_count += delay;
         } while (((uint32_t)time_count < (uint32_t)timeout));
-        ipc_dbg("tcount:%d\n", time_count);
+        ipc_trace(IPC_LOG_VERBOSE, "tcount:%d\n", time_count);
     }
 
     if (msg)
@@ -356,16 +396,16 @@ int32_t ipc_send_tbuffer(struct ipc_ccb *ccb, struct ipc_msg_desc *desc)
 
         if (ipc_chan_need_signal(ccb))
         {
-            ipc_platform_irq_trigger(IPC_GET_LINK_ID_FROM_CHAN(ccb->chan), IPC_GET_IRQ_ID_FROM_CHAN(ccb->chan));
+            ipc_platform_irq_trigger(ccb->owner, ccb->irq);
             IPC_STAT(ccb, tx, send_signal);
         }
         else
         {
-            ipc_dbg("%s: no notify %08x\n",__func__, ipc_queue_status_get(ccb->vq));
+            ipc_trace(IPC_LOG_VERBOSE, "TX sent   chan %s/%s (peer %s, no doorbell needed)\n",
+                      IPC_CCB_CHAN_NAME(ccb), IPC_CCB_SIDE_NAME(ccb), ipc_q_state_str(ccb->vq));
         }
 
         IPC_STAT(ccb, tx, tx_ok);
-        ipc_dbg("%s 0x%08x\n",__func__, ipc_queue_status_get(ccb->vq));
     }
 
     return IPC_ERR_OK;
@@ -377,9 +417,9 @@ struct ipc_ccb *ipc_get_ccb(uint32_t chan, int32_t type)
     struct dl_list *ccb_list;
 
     if (type == CHAN_LOCAL)
-        ccb_list = &ipc_dev.local_ccb;
+        ccb_list = &ipc_env.local_chans;
     else
-        ccb_list = &ipc_dev.remote_ccb;
+        ccb_list = &ipc_env.remote_chans;
     dl_list_for_each(cur, ccb_list, struct ipc_ccb, list)
     {
         if ((cur->chan == (uint8_t)chan))
@@ -422,7 +462,7 @@ IPC_FUNC_ATTR int32_t ipc_sendto(struct ipc_ccb *ccb, struct ipc_msg_desc *desc,
     uint16_t len = 0;
     struct ipc_epmsg *msg;
 
-    ipc_dbg("%s: ccb:%p size:%d\n",__func__, ccb, desc->hdr.data_len);
+    ipc_trace(IPC_LOG_VERBOSE, "%s: ccb:%p size:%d\n",__func__, ccb, desc->hdr.data_len);
     if (ccb)
     {
         if (!ccb->vq)
@@ -441,7 +481,7 @@ IPC_FUNC_ATTR int32_t ipc_sendto(struct ipc_ccb *ccb, struct ipc_msg_desc *desc,
                 return IPC_ERR_NO_MEM;
             }
             IPC_STAT(ccb, tx, tx_retry)
-            ipc_dbg("ipc retry\n");
+            ipc_trace(IPC_LOG_VERBOSE, "ipc retry\n");
 
             delay = IPC_POLL_SHORT_INTERVAL_MS;
             time_count = 0;
@@ -454,9 +494,9 @@ IPC_FUNC_ATTR int32_t ipc_sendto(struct ipc_ccb *ccb, struct ipc_msg_desc *desc,
                 if (time_count > 2)
                     delay = IPC_POLL_LONG_INTERVAL_MS;
             } while (((uint32_t)time_count < (uint32_t)timeout));
-            ipc_dbg("tcount:%d\n", time_count);
+            ipc_trace(IPC_LOG_VERBOSE, "tcount:%d\n", time_count);
         }
-        ipc_dbg("%s: msg:%p, len:%d\n",__func__, msg, len);
+        ipc_trace(IPC_LOG_VERBOSE, "%s: msg:%p, len:%d\n",__func__, msg, len);
 
         if (msg)
         {
@@ -467,12 +507,13 @@ IPC_FUNC_ATTR int32_t ipc_sendto(struct ipc_ccb *ccb, struct ipc_msg_desc *desc,
             ipc_queue_tx(ccb->vq, msg->hdr.desc_idx);
             if (ipc_chan_need_signal(ccb))
             {
-                ipc_platform_irq_trigger(IPC_GET_LINK_ID_FROM_CHAN(ccb->chan), IPC_GET_IRQ_ID_FROM_CHAN(ccb->chan));
+                ipc_platform_irq_trigger(ccb->owner, ccb->irq);
                 IPC_STAT(ccb, tx, send_signal)
             }
             else
             {
-                ipc_dbg("%s: no notify %08x\n",__func__, ipc_queue_status_get(ccb->vq));
+                ipc_trace(IPC_LOG_VERBOSE, "TX sent   chan %s/%s (peer %s, no doorbell needed)\n",
+                          IPC_CCB_CHAN_NAME(ccb), IPC_CCB_SIDE_NAME(ccb), ipc_q_state_str(ccb->vq));
             }
 
             IPC_STAT(ccb, tx, tx_ok)
@@ -480,8 +521,23 @@ IPC_FUNC_ATTR int32_t ipc_sendto(struct ipc_ccb *ccb, struct ipc_msg_desc *desc,
         }
         else
         {
+            char sb[IPC_EID_STR_LEN], db[IPC_EID_STR_LEN];
+
             ret = IPC_ERR_TIMEOUT;
-            ipc_err("ipc failed %d\n", ipc_buf_full(ccb));
+            /*
+             * No free slot in the peer's receive ring inside the timeout.
+             * Print the message AND the ring's own state: "full" together
+             * with a peer that is not draining is the signature of a stuck
+             * consumer, and that distinction is the whole diagnosis.
+             */
+            ipc_trace(IPC_LOG_ERR, "TX TIMEOUT after %ums on chan %s/%s: %s -> %s seq=%u len=%u "
+                    "(ring %u slots, full=%d, peer=%s)\n",
+                    timeout, IPC_CCB_CHAN_NAME(ccb), IPC_CCB_SIDE_NAME(ccb),
+                    ipc_eid_fmt(desc->hdr.src_id, sb, sizeof(sb)),
+                    ipc_eid_fmt(desc->hdr.dst_id, db, sizeof(db)),
+                    desc->hdr.seq, desc->hdr.data_len,
+                    ccb->vq->q_item_num, ipc_buf_full(ccb),
+                    ipc_q_state_str(ccb->vq));
         }
     }
 
@@ -495,7 +551,7 @@ IPC_FUNC_ATTR int32_t ipc_sendto(struct ipc_ccb *ccb, struct ipc_msg_desc *desc,
     uint16_t remain, buffer_len;
     struct ipc_epmsg *msg[IPC_MSG_SEGMENT_MAX];
 
-    ipc_dbg("%s: ccb:%p size:%d\n",__func__, ccb, desc->hdr.data_len);
+    ipc_trace(IPC_LOG_VERBOSE, "%s: ccb:%p size:%d\n",__func__, ccb, desc->hdr.data_len);
     if (ccb)
     {
         if (!ccb->vq)
@@ -548,7 +604,10 @@ IPC_FUNC_ATTR int32_t ipc_sendto(struct ipc_ccb *ccb, struct ipc_msg_desc *desc,
         if (time_count)
         {
             IPC_STAT(ccb, tx, tx_retry);
-            ipc_err("tx retry:%d\n", time_count);
+            /* Recovered, not a failure: the ring was briefly full. Only
+             * interesting when chasing throughput, so not an error line. */
+            ipc_trace(IPC_LOG_WARN, "TX retry  chan %s/%s seq=%u after %ums\n",
+                    IPC_CCB_CHAN_NAME(ccb), IPC_CCB_SIDE_NAME(ccb), desc->hdr.seq, time_count);
         }
 
         if (remain)
@@ -573,7 +632,7 @@ IPC_FUNC_ATTR int32_t ipc_sendto(struct ipc_ccb *ccb, struct ipc_msg_desc *desc,
                     ptr->hdr.dst_id = desc->hdr.dst_id;
                     ptr->hdr.src_id = desc->hdr.src_id;
                     /*ipc_epmsg->hdr.len是本包长度*/
-                    ipc_dbg("alloc %d of %d msg %p data %p idx %d\n", i, seg_num, ptr, ptr->data, ptr->hdr.desc_idx);
+                    ipc_trace(IPC_LOG_VERBOSE, "alloc %d of %d msg %p data %p idx %d\n", i, seg_num, ptr, ptr->data, ptr->hdr.desc_idx);
 
                     if (remain <= buffer_len)
                     {
@@ -602,12 +661,13 @@ IPC_FUNC_ATTR int32_t ipc_sendto(struct ipc_ccb *ccb, struct ipc_msg_desc *desc,
             ipc_queue_tx(ccb->vq, msg[0]->hdr.desc_idx);
             if (ipc_chan_need_signal(ccb))
             {
-                ipc_platform_irq_trigger(IPC_GET_LINK_ID_FROM_CHAN(ccb->chan), IPC_GET_IRQ_ID_FROM_CHAN(ccb->chan));
+                ipc_platform_irq_trigger(ccb->owner, ccb->irq);
                 IPC_STAT(ccb, tx, send_signal)
             }
             else
             {
-                ipc_dbg("%s: no notify %08x\n",__func__, ipc_queue_status_get(ccb->vq));
+                ipc_trace(IPC_LOG_VERBOSE, "TX sent   chan %s/%s (peer %s, no doorbell needed)\n",
+                          IPC_CCB_CHAN_NAME(ccb), IPC_CCB_SIDE_NAME(ccb), ipc_q_state_str(ccb->vq));
             }
             if (!alloc_failed)
             {
@@ -618,8 +678,19 @@ IPC_FUNC_ATTR int32_t ipc_sendto(struct ipc_ccb *ccb, struct ipc_msg_desc *desc,
 
         if (alloc_failed)
         {
+            char sb[IPC_EID_STR_LEN], db[IPC_EID_STR_LEN];
+
             ret = IPC_ERR_TIMEOUT;
-            ipc_err("ipc failed %d\n", ipc_buf_full(ccb));
+            /* Same failure as above, reached from the segmented path: the
+             * message needed more ring slots than came free in time. */
+            ipc_trace(IPC_LOG_ERR, "TX TIMEOUT after %ums on chan %s/%s: %s -> %s seq=%u len=%u "
+                    "(segmented, ring %u slots, full=%d, peer=%s)\n",
+                    timeout, IPC_CCB_CHAN_NAME(ccb), IPC_CCB_SIDE_NAME(ccb),
+                    ipc_eid_fmt(desc->hdr.src_id, sb, sizeof(sb)),
+                    ipc_eid_fmt(desc->hdr.dst_id, db, sizeof(db)),
+                    desc->hdr.seq, desc->hdr.data_len,
+                    ccb->vq->q_item_num, ipc_buf_full(ccb),
+                    ipc_q_state_str(ccb->vq));
         }
     }
 
@@ -655,46 +726,60 @@ struct ipc_queue* ipc_get_queue(volatile struct vring_hdr *vring)
 
 uint32_t ipc_get_signal_state(void)
 {
-    return ipc_dev.local_signal->state;
-}
-
-static void ipc_trigger_signal(uint32_t chan, int32_t event)
-{
-    if (IPC_GET_LINK_ID_FROM_CHAN(chan) == CORE_PEER)
-        ipc_dev.remote_signal->state |= event;
-    else
-        ipc_dev.local_signal->state  |= event;
-
-    ipc_platform_irq_trigger(IPC_GET_LINK_ID_FROM_CHAN(chan), IPC_GET_IRQ_ID_FROM_CHAN(chan));
-    ipc_info("%s port 0x%x, 0x%x\n",__func__, chan, event);
+    return ipc_env.local_signal->state;
 }
 
 void ipc_send_signal(uint32_t sig)
 {
     ic_spin_lock_irqsave(IC_SPIN_LOCK_TYPE_IPC);
-    ipc_trigger_signal(IPC_PEER_SIGNAL_CHAN, sig);
+    ipc_env.remote_signal->state |= sig;
+    ipc_platform_irq_trigger(IPC_PEER_HARTID, ipc_chan_get_irq(IPC_CHAN_SIGNAL));
     ic_spin_unlock_irqsave(IC_SPIN_LOCK_TYPE_IPC);
+    ipc_trace(IPC_LOG_VERBOSE, "%s 0x%x\n", __func__, sig);
 }
 
-struct ipc_ccb* ipc_chan_create(char *name, int32_t chan, struct ipc_queue *vq, ipc_chan_callback_t cb, void *cb_param, uint32_t flags)
+struct ipc_ccb* ipc_chan_create(int32_t chan, struct ipc_queue *vq, ipc_chan_callback_t cb, void *cb_param, uint32_t flags)
 {
     struct ipc_ccb *ccb;
     struct ipc_chan_priv *priv;
-    int32_t irq = IPC_GET_IRQ_ID_FROM_CHAN(chan);
+    uint32_t irq;
 
+    if ((uint32_t)chan >= IPC_CHAN_MAX)
+        return NULL;
+
+    irq = ipc_chan_get_irq(chan);
     if (irq >= IPC_IRQ_MAX_NUM)
         return NULL;
+
+    /*
+     * ipc_isr_eps[] is indexed by irq alone, so two channels this core owns
+     * locally may not share one. Fail loudly instead of silently displacing
+     * the channel that got there first.
+     */
+    if (!(flags & IPC_CHAN_FLAGS_REMOTE) && (ipc_isr_eps[irq] != NULL))
+    {
+        ipc_trace(IPC_LOG_ERR, "IPC chan %d: irq %d already taken by chan %d\n",
+                chan, irq, (int32_t)ipc_isr_eps[irq]->chan);
+        return NULL;
+    }
 
     ccb = rtos_malloc(sizeof(struct ipc_ccb));
     if (ccb == NULL)
         return NULL;
-    ipc_dbg("%s %p 0x%x\n",__func__, ccb, chan);
+    ipc_trace(IPC_LOG_DBG, "chan +    %s/%s irq %u owner c%u\n",
+              (chan < IPC_CHAN_MAX) ? ipc_chan_str[chan] : "CHAN?",
+              (flags & IPC_CHAN_FLAGS_REMOTE) ? "remote" : "local",
+              irq, (flags & IPC_CHAN_FLAGS_REMOTE) ? IPC_PEER_HARTID : IPC_LOCAL_HARTID);
     memset(ccb, 0, sizeof(struct ipc_ccb));
-#ifdef IPC_STATS
-    strncpy(ccb->name, name, IPC_CCB_NAME_SIZE);
-#endif
     ccb->flags = flags;
     ccb->chan  = chan;
+    ccb->irq   = irq;
+    /*
+     * Who receives on this channel. A remote channel is one we only send into,
+     * so its owner is the peer. With more than two cores the caller would name
+     * which peer; this is the single place that assumption lives.
+     */
+    ccb->owner = (flags & IPC_CHAN_FLAGS_REMOTE) ? IPC_PEER_HARTID : IPC_LOCAL_HARTID;
     if (vq)
     {
         ccb->vq = vq;
@@ -719,11 +804,11 @@ struct ipc_ccb* ipc_chan_create(char *name, int32_t chan, struct ipc_queue *vq, 
         ccb->priv        = priv;
         ipc_isr_eps[irq] = ccb;
         dl_list_init(&ccb->priv->epts);
-        dl_list_add(&ipc_dev.local_ccb, &ccb->list);
+        dl_list_add(&ipc_env.local_chans, &ccb->list);
     }
     else
     {
-        dl_list_add(&ipc_dev.remote_ccb, &ccb->list);
+        dl_list_add(&ipc_env.remote_chans, &ccb->list);
     }
 #ifdef IPC_STATS
     if (vq)
@@ -736,14 +821,27 @@ struct ipc_ccb* ipc_chan_create(char *name, int32_t chan, struct ipc_queue *vq, 
     return ccb;
 }
 
-union ipc_eid ipc_get_eid(uint32_t chan, uint32_t idx)
+static union ipc_eid ipc_make_eid(uint32_t core, uint32_t chan, uint32_t idx)
 {
     union ipc_eid msg_id;
 
-    msg_id.id.chan = (uint8_t)chan;
-    msg_id.id.ep   = (uint8_t)idx;
+    msg_id.id.chan    = (uint8_t)chan;
+    msg_id.id.ep_core = (uint8_t)(((idx  & IPC_EID_EP_MASK)   << IPC_EID_EP_OFFSET) |
+                                  ((core & IPC_EID_CORE_MASK) << IPC_EID_CORE_OFFSET));
 
     return msg_id;
+}
+
+/* An endpoint on this core: what a src_id names. */
+union ipc_eid ipc_get_eid(uint32_t chan, uint32_t idx)
+{
+    return ipc_make_eid(IPC_LOCAL_HARTID, chan, idx);
+}
+
+/* An endpoint on the peer core: what a dst_id names. */
+union ipc_eid ipc_get_peer_eid(uint32_t chan, uint32_t idx)
+{
+    return ipc_make_eid(IPC_PEER_HARTID, chan, idx);
 }
 
 int32_t ipc_chan_destory(struct ipc_ccb *ccb)
@@ -753,6 +851,15 @@ int32_t ipc_chan_destory(struct ipc_ccb *ccb)
     if (ccb)
     {
         dl_list_del(&ccb->list);
+        /*
+         * Drop the ISR's reference before the ccb is freed. ipc_isr_eps[] is
+         * read from the interrupt handler, so a stale slot here is a
+         * use-after-free on the next interrupt that lands on this irq.
+         */
+        if ((ccb->irq < IPC_IRQ_MAX_NUM) && (ipc_isr_eps[ccb->irq] == ccb))
+        {
+            ipc_isr_eps[ccb->irq] = NULL;
+        }
         if (ccb->priv)
         {
             dl_list_for_each(cur, &ccb->priv->epts, struct ipc_ep, list)
@@ -775,11 +882,11 @@ int32_t ipc_chan_destory(struct ipc_ccb *ccb)
 }
 
 #ifdef IPC_STATS
-struct ipc_instance* ipc_get_ep_dump(void)
+struct ipc_env_tag* ipc_get_ep_dump(void)
 {
 	int32_t i = 0;
     struct ipc_ccb *ccb;
-    struct dl_list *hdr[2] = {&ipc_dev.local_ccb, &ipc_dev.remote_ccb};
+    struct dl_list *hdr[2] = {&ipc_env.local_chans, &ipc_env.remote_chans};
 
     while (i < 2)
     {
@@ -806,7 +913,7 @@ struct ipc_instance* ipc_get_ep_dump(void)
         i++;
     }
 
-    return &ipc_dev;
+    return &ipc_env;
 }
 #endif
 
@@ -815,36 +922,37 @@ void ipc_stats_dump(void)
 #ifdef IPC_STATS
     int32_t i = 0;
     struct ipc_ccb *ccb;
-    struct ipc_instance *dev;
+    struct ipc_env_tag *dev;
     struct dl_list *hdr[2];
 
     dev    = ipc_get_ep_dump();
-    hdr[0] = &dev->local_ccb;
-    hdr[1] = &dev->remote_ccb;
+    hdr[0] = &dev->local_chans;
+    hdr[1] = &dev->remote_chans;
 
-    ipc_err("IRQ\n\trx_irq_cnt %u\n", dev->rx_irq_cnt);
-    ipc_err("MSG chain\n");
+    ipc_print("IRQ\n\trx_irq_cnt %u\n", dev->rx_irq_cnt);
+    ipc_print("MSG chain\n");
     ipc_msg_print();
 
     while (i < 2)
     {
         dl_list_for_each(ccb, hdr[i], struct ipc_ccb, list)
         {
-            ipc_err("%s: %p chan 0x%08x flags 0x%08x \n", ccb->name, ccb, ccb->chan, ccb->flags);
+            ipc_print("%-12s %-6s irq %u\n",
+                      IPC_CCB_CHAN_NAME(ccb), IPC_CCB_SIDE_NAME(ccb), ccb->irq);
             if (ccb->vq)
             {
-                ipc_err("\tsize %u num %u\n", ccb->stats.q_size, ccb->stats.q_num);
+                ipc_print("\tsize %u num %u\n", ccb->stats.q_size, ccb->stats.q_num);
                 if (ccb->flags & IPC_CHAN_FLAGS_REMOTE)
                 {
-                    ipc_err("\ttx_ok %u tx_retry %u tx_failed %u send_signal %u\n",
+                    ipc_print("\ttx_ok %u tx_retry %u tx_failed %u send_signal %u\n",
                         ccb->stats.tx.tx_ok, ccb->stats.tx.tx_retry, ccb->stats.tx.tx_failed, ccb->stats.tx.send_signal);
-                    ipc_err("\tavail_wr_idx %u avail_rd_idx %u ready_wr_idx %u ready_rd_idx_%u\n", ccb->stats.tx.txq_avail_wr_idx,
+                    ipc_print("\tavail_wr_idx %u avail_rd_idx %u ready_wr_idx %u ready_rd_idx_%u\n", ccb->stats.tx.txq_avail_wr_idx,
                         ccb->stats.tx.txq_avail_rd_idx, ccb->stats.tx.txq_ready_wr_idx, ccb->stats.tx.txq_ready_rd_idx);
                 }
                 else
                 {
-                    ipc_err("\trx_ok %u rx_retry %u\n", ccb->stats.rx.rx_ok, ccb->stats.rx.rx_retry);
-                    ipc_err("\tavail_wr_idx %u avail_rd_idx %u ready_wr_idx %u ready_rd_idx %u\n", ccb->stats.rx.rxq_avail_wr_idx,
+                    ipc_print("\trx_ok %u rx_retry %u\n", ccb->stats.rx.rx_ok, ccb->stats.rx.rx_retry);
+                    ipc_print("\tavail_wr_idx %u avail_rd_idx %u ready_wr_idx %u ready_rd_idx %u\n", ccb->stats.rx.rxq_avail_wr_idx,
                         ccb->stats.rx.rxq_avail_rd_idx, ccb->stats.rx.rxq_ready_wr_idx, ccb->stats.rx.rxq_ready_rd_idx);
                 }
             }
@@ -852,16 +960,19 @@ void ipc_stats_dump(void)
         i++;
     }
 #else
-    ipc_err("IPC stats disabled\n");
+    ipc_print("IPC stats disabled\n");
 #endif
 }
 
-void ipc_init(uint32_t link_id, volatile struct ipc_signal *local, volatile struct ipc_signal *remote)
+void ipc_init(volatile struct ipc_signal *local, volatile struct ipc_signal *remote)
 {
-    ipc_dev.link_id = link_id;
-    ipc_dev.local_signal  = local;
-    ipc_dev.remote_signal = remote;
-    dl_list_init(&ipc_dev.local_ccb);
-    dl_list_init(&ipc_dev.remote_ccb);
+    ipc_env.local_signal  = local;
+    ipc_env.remote_signal = remote;
+    dl_list_init(&ipc_env.local_chans);
+    dl_list_init(&ipc_env.remote_chans);
+}
+
+void ipc_irq_enable(void)
+{
     ipc_platform_init(ipc_irq_handler);
 }

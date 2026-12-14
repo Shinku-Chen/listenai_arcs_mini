@@ -17,6 +17,40 @@
 .globl __light_sleep_entry
 .type __light_sleep_entry, @function
 __light_sleep_entry:
+    /* ROM can follow an AON resume request before tboot gets control. AON
+     * WDT CORE reset retains that request, but the saved RTOS context is no
+     * longer valid. Check the raw cause before touching retained SRAM/stack.
+     * Do not clear the cause: cold startup must still report the WDT reset.
+     * Addresses/bit: aon_wdt_reg.h and aon_ctrl_reg.h. */
+    csrc CSR_MSTATUS, MSTATUS_MIE
+    li      t0, 0x48500018       /* AON_WDT_IRQ_CAUSE */
+    lw      t1, 0(t0)
+    li      t2, 0x20000          /* WDT_RESET_OCURRED */
+    and     t1, t1, t2
+    beqz    t1, .Llight_sleep_resume
+
+    li      t0, 0x48000000       /* AON_CTRL */
+#if (BOOT_HARTID == 0)
+    /* AP starts the boot chain. Retire both requests before ROM can start CP. */
+    sw      zero, 0x168(t0)
+    sw      zero, 0x170(t0)
+    fence   iorw, iorw
+    sw      zero, 0x16c(t0)
+    sw      zero, 0x174(t0)
+    li      t0, 0x00000000       /* AP_ILM_ROM_REGION, arcs_ap_base.h */
+#else
+    sw      zero, 0x170(t0)
+    fence   iorw, iorw
+    sw      zero, 0x174(t0)
+    li      t0, 0x00200000       /* CP_ILM_ROM_REGION, arcs_ap_base.h */
+#endif
+    fence   iorw, iorw
+    /* Re-enter the ROM reset vector, not the sleep restore path. This also
+     * works when CP's reset PC points directly here (no valid return address).
+     * No PMU/AON reset, watchdog stop, or power-latch release is involved. */
+    jr      t0
+
+.Llight_sleep_resume:
 #if PM_CORE_PRIMARY
     /* Set LDO_AON_VTRIM to 0.*/
     li      a0, 0x480000d4
@@ -167,7 +201,7 @@ __light_sleep_save:
     lw      t1, 0(t0)
     li      t2, 0x7e
     andn    t1, t1, t2
-    ori     t1, t1, 0x44
+    ori     t1, t1, 0x5C
     sw      t1, 0(t0)
     call  __set_aon_and_sleep
 #else
@@ -197,7 +231,7 @@ __light_sleep_save:
     lw      t1, 0(t0)
     li      t2, 0x7e            /* bit[6:1] */
     andn    t1, t1, t2          /* t1 &= ~0x7e */
-    ori     t1, t1, 0x44        /* 0x22 << 1 */
+    ori     t1, t1, 0x5C        /* 0x2E << 1 */
     sw      t1, 0(t0)
     call  __set_aon_and_sleep
 #else

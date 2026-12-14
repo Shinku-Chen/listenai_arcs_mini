@@ -14,21 +14,33 @@ if ARCS_HAL_IPC
         help
             Enable IPC utils function section
 
-    choice
-        prompt "arcs hal wifi/lwip ipc type"
-        default ARCS_HAL_IPC_MASTER if LOG_BACKEND_IPC_READER
-        default ARCS_HAL_IPC_SLAVE if LOG_BACKEND_IPC_WRITER
-        default ARCS_HAL_IPC_MASTER if LWIP
-        default ARCS_HAL_IPC_SLAVE if WIFI
-        config ARCS_HAL_IPC_SLAVE
-            bool "IPC Slave"
-            select ARCS_HAL_IPC_MRPC_SERVER_WIFI if WIFI_LWIP_DIFF_CORE
-            select ARCS_HAL_IPC_MRPC_CLIENT_LWIP if WIFI_LWIP_DIFF_CORE
-        config ARCS_HAL_IPC_MASTER
-            bool "IPC Master"
-            select ARCS_HAL_IPC_MRPC_CLIENT_WIFI if WIFI_LWIP_DIFF_CORE
-            select ARCS_HAL_IPC_MRPC_SERVER_LWIP if WIFI_LWIP_DIFF_CORE
-    endchoice
+    config ARCS_HAL_IPC_HART0_RX_MSG_BUF_SIZE
+        int "Hart 0 receive message size (bytes)"
+        default 96
+        range 32 512
+        help
+            Must match the value in the peer image and be a multiple of four.
+
+    config ARCS_HAL_IPC_HART1_RX_MSG_BUF_SIZE
+        int "Hart 1 receive message size (bytes)"
+        default 64
+        range 32 512
+        help
+            Must match the value in the peer image and be a multiple of four.
+
+    config ARCS_HAL_IPC_WIFI_HOST
+        bool "WiFi IPC host (network stack)"
+        depends on WIFI_LWIP_DIFF_CORE
+        default y if LWIP
+        select ARCS_HAL_IPC_MRPC_CLIENT_WIFI
+        select ARCS_HAL_IPC_MRPC_SERVER_LWIP
+
+    config ARCS_HAL_IPC_WIFI_MAC
+        bool "WiFi IPC MAC (radio)"
+        depends on WIFI_LWIP_DIFF_CORE
+        default y if WIFI && !LWIP
+        select ARCS_HAL_IPC_MRPC_SERVER_WIFI
+        select ARCS_HAL_IPC_MRPC_CLIENT_LWIP
 
     config ARCS_HAL_IPC_MRPC_SERVER
         bool "Enable MRPC server"
@@ -99,21 +111,19 @@ if ARCS_HAL_IPC
         help
             Enable MRPC client for BT API (runs on CP core to call BLE remotely)
 
-    config ARCS_HAL_IPC_MRPC_SERVER_BT_S2M
-        bool "Enable BT slave-to-master MRPC server"
+    config ARCS_HAL_IPC_MRPC_SERVER_BT_C2H
+        bool "Enable BT controller-to-host MRPC server"
         default n
         select ARCS_HAL_IPC_MRPC_SERVER
         help
-            Enable MRPC server for BT callbacks from the slave/AP image to the
-            master/CP image.
+            Enable MRPC server for BT callbacks from the controller image to the host image.
 
-    config ARCS_HAL_IPC_MRPC_CLIENT_BT_S2M
-        bool "Enable BT slave-to-master MRPC client"
+    config ARCS_HAL_IPC_MRPC_CLIENT_BT_C2H
+        bool "Enable BT controller-to-host MRPC client"
         default n
         select ARCS_HAL_IPC_MRPC_CLIENT
         help
-            Enable MRPC client for BT callbacks from the slave/AP image to the
-            master/CP image.
+            Enable MRPC client for BT callbacks from the controller image to the host image.
 
     config ARCS_HAL_IPC_MRPC_CLIENT_FLASH_IF
         bool "Enable flash if MRPC client"
@@ -129,29 +139,29 @@ if ARCS_HAL_IPC
         help
             Enable MRPC server for flash if API
 
-    config ARCS_HAL_IPC_MRPC_CLIENT_UTILS_S2M
-        bool "Enable utils MRPC client S2M"
+    config ARCS_HAL_IPC_MRPC_CLIENT_SYSINFO
+        bool "Enable system information MRPC client"
         default n
         select ARCS_HAL_IPC_MRPC_CLIENT
         help
             Enable MRPC client for utils API
     
-    config ARCS_HAL_IPC_MRPC_SERVER_UTILS_S2M
-        bool "Enable utils MRPC server S2M"
+    config ARCS_HAL_IPC_MRPC_SERVER_SYSINFO
+        bool "Enable system information MRPC server"
         default n
         select ARCS_HAL_IPC_MRPC_SERVER
         help
             Enable MRPC server for utils API
 
-    config ARCS_HAL_IPC_MRPC_CLIENT_UTILS_M2S
-        bool "Enable utils MRPC client M2S"
+    config ARCS_HAL_IPC_MRPC_CLIENT_PM
+        bool "Enable PM MRPC client"
         default n
         select ARCS_HAL_IPC_MRPC_CLIENT
         help
             Enable MRPC client for utils API
     
-    config ARCS_HAL_IPC_MRPC_SERVER_UTILS_M2S
-        bool "Enable utils MRPC server M2S"
+    config ARCS_HAL_IPC_MRPC_SERVER_PM
+        bool "Enable PM MRPC server"
         default n
         select ARCS_HAL_IPC_MRPC_SERVER
         help
@@ -197,9 +207,7 @@ if ARCS_HAL_IPC
             Enable IPC log forwarding through the shared debug ring buffer.
             The forwarding direction is set by ARCS_HAL_IPC_PRINT_WRITER /
             ARCS_HAL_IPC_PRINT_READER and is independent of the IPC
-            master/slave role. When neither direction option is set, the
-            legacy behavior applies: slave builds forward local logs to the
-            peer (writer) and master builds print peer logs (reader).
+            physical core. Select an explicit reader or writer endpoint.
 
     config ARCS_HAL_IPC_PRINT_WRITER
         bool "IPC log writer (forward local logs to peer)"
@@ -207,7 +215,7 @@ if ARCS_HAL_IPC
         select ARCS_HAL_IPC_PRINT
         help
             Forward local logs into the shared IPC debug ring buffer so the
-            peer core can print them. Works on either IPC role. The peer
+            peer core can print them. Works on either physical core. The peer
             image must enable ARCS_HAL_IPC_PRINT_READER.
 
     config ARCS_HAL_IPC_PRINT_READER
@@ -216,7 +224,7 @@ if ARCS_HAL_IPC
         select ARCS_HAL_IPC_PRINT
         help
             Initialize the shared IPC debug ring buffer and print logs
-            forwarded by the peer core. Works on either IPC role. The peer
+            forwarded by the peer core. Works on either physical core. The peer
             image must enable ARCS_HAL_IPC_PRINT_WRITER. Only one image may
             enable the reader.
 
@@ -246,7 +254,7 @@ if ARCS_HAL_IPC
         string "IPC log source tag"
         default "AP"
         help
-            Source tag prepended on the IPC master side when printing
+            Source tag prepended on the IPC reader side when printing
             forwarded peer-core logs.
 
     endif

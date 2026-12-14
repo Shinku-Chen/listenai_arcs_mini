@@ -16,7 +16,9 @@
  *****************************************************************************************
  */
 
-uint8_t RXPWR_INC = 15; //should less 25
+//coex rf have not enough time to change wifi to bt when default is 15
+//coex a2dp range test should add 20us from 3-4 meter to 6 meter
+uint8_t RXPWR_INC = 15 + COEX_TXRXPWR_UP_INC;
 
 volatile CMN_BUSCFG_RegDef *CMN_SYS_NODFT_P = IP_SYSNODEF;
 volatile BT_CTRL_TOP_RegDef *BT_CNTL_P  = IP_BT_CTRL;
@@ -339,6 +341,7 @@ void dm_linklayer_init( void ){
     BT_DM_P->REG_DM_RADIOCNTL1.bit.DM_SYNC_PULSE_SRC      = 0x0; //sync pulse gen internal
     //BT_DM_P->REG_DM_RADIOCNTL1.bit.DM_JEF_SELECT          = 0x1; // no used again
     BT_DM_P->REG_DM_TIMGENCNTL.bit.DM_PREFETCH_TIME       = IP_PREFETCH_TIME_US<<1; //0xF0;
+    BT_DM_P->REG_DM_TIMGENCNTL.bit.DM_PREFETCHABORT_TIME   = IP_PREFETCHABORT_TIME_US<<1;
 }
 
 void linklayer_init(void)
@@ -617,7 +620,7 @@ void rfif_tx_power_config(void)
     //RFIF_P->REG_TX_REG5.bit.RF_TX_ABB_TIA_RFB = 1; //set power level, wifi is set to 3, default is 2
 
     //improve 3DH5 7dbm acp  0.5-1 dbm
-    RFIF_P->REG_TX_REG3.bit.RF_TX_ABB_TIA_RFB_BT = 3;
+    //RFIF_P->REG_TX_REG3.bit.RF_TX_ABB_TIA_RFB_BT = 3;  //move to rf_por_config
 
     //RFIF_P->REG_TX_LOGIC1.bit.RF_TX_PPA_GAIN_BT_FORCE = 1;
 
@@ -650,7 +653,8 @@ void rfif_tx_power_config(void)
     RFIF_P->REG_TX_LOGIC2.bit.REG_RF_TX_PPA_GAIN_BT_4 = 7;  // -4
     RFIF_P->REG_TX_LOGIC3.bit.REG_RF_TX_PPA_GAIN_BT_5 = 11; // 1
     RFIF_P->REG_TX_LOGIC3.bit.REG_RF_TX_PPA_GAIN_BT_6 = 15; // 4
-    RFIF_P->REG_TX_LOGIC3.bit.REG_RF_TX_PPA_GAIN_BT_7 = 20; // 7
+    RFIF_P->REG_TX_LOGIC3.bit.REG_RF_TX_PPA_GAIN_BT_7 = 24; // 7
+
 }
 
 void rfif_init(void)
@@ -739,6 +743,10 @@ void bt_drv_reg_init(uint8_t reset_state)
 
 #if (RF_MAX2830_SUPPORT)
     rf_gpio_init();
+#endif
+
+#if (BT_TXPWR_ADAPT_EN)
+    bt_txpwr_adapt_init();
 #endif
 
     return;

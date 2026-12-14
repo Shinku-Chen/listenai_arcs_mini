@@ -11,6 +11,8 @@
  */
 
 #include "amp_shared.h"
+#include "platform.h"
+#include "spinlock.h"
 
 static volatile struct amp_shared_info *amp_shared_env;
 
@@ -24,13 +26,13 @@ volatile struct amp_shared_info *amp_shared_get(void)
     return amp_shared_env;
 }
 
-void amp_app_status_set(uint32_t bit_mask)
+_EXT_RAM void amp_app_status_set(uint32_t bit_mask)
 {
     if (amp_shared_env)
-        amp_shared_env->app_status |= bit_mask;
+        __AMOOR_W((volatile int32_t *)&amp_shared_env->app_status, (int32_t)bit_mask);
 }
 
-uint32_t amp_app_status_get(uint32_t bit_mask)
+_EXT_RAM uint32_t amp_app_status_get(uint32_t bit_mask)
 {
     if (amp_shared_env == 0)
         return 0;
@@ -38,10 +40,10 @@ uint32_t amp_app_status_get(uint32_t bit_mask)
     return ((amp_shared_env->app_status & bit_mask) != 0 ? 1 : 0);
 }
 
-void amp_app_status_clear(uint32_t bit_mask)
+_EXT_RAM void amp_app_status_clear(uint32_t bit_mask)
 {
     if (amp_shared_env)
-        amp_shared_env->app_status &= ~bit_mask;
+        __AMOAND_W((volatile int32_t *)&amp_shared_env->app_status, (int32_t)~bit_mask);
 }
 
 uint32_t amp_app_status_read(void)

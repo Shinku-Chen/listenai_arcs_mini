@@ -115,6 +115,15 @@ uint32_t rtos_now(bool isr);
 
 /**
  ****************************************************************************************
+ * @brief Tell whether the current context is an interrupt service routine.
+ *
+ * @return true when called from an ISR, false otherwise.
+ ****************************************************************************************
+ */
+bool rtos_is_isr(void);
+
+/**
+ ****************************************************************************************
  * @brief Allocate memory.
  *
  * @param[in] size Size, in bytes, to allocate.

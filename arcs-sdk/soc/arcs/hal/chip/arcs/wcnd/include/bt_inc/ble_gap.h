@@ -1246,6 +1246,65 @@ enum gap_actv_type
     GAP_TYPE_GAPC                                    = 0x01,
 };
 
+/* Public values mirror enum gapc_operation from the internal GAP API. */
+enum bt_gapc_operation
+{
+    BT_GAPC_NO_OP                                    = 0x00,
+    BT_GAPC_DISCONNECT                               = 0x01,
+    BT_GAPC_AUD_CONNECT                              = 0x08,
+    BT_GAPC_AUD_DISCONNECT                           = 0x09,
+    BT_GAPC_GET_PEER_NAME                            = 0x10,
+    BT_GAPC_GET_PEER_VERSION                         = 0x11,
+    BT_GAPC_GET_PEER_FEATURES                        = 0x12,
+    BT_GAPC_GET_PEER_APPEARANCE                      = 0x13,
+    BT_GAPC_GET_PEER_SLV_PREF_PARAMS                 = 0x14,
+    BT_GAPC_GET_CON_RSSI                             = 0x15,
+    BT_GAPC_GET_CON_CHANNEL_MAP                      = 0x16,
+    BT_GAPC_GET_CHAN_SEL_ALGO                        = 0x17,
+    BT_GAPC_GET_ADDR_RESOL_SUPP                      = 0x18,
+    BT_GAPC_GET_PEER_DB_HASH                         = 0x19,
+    BT_GAPC_GET_LE_PING_TO                           = 0x1A,
+    BT_GAPC_GET_PHY                                  = 0x1B,
+    BT_GAPC_GET_LOC_TX_PWR_LEVEL_1M                  = 0x1C,
+    BT_GAPC_GET_LOC_TX_PWR_LEVEL_2M                  = 0x1D,
+    BT_GAPC_GET_LOC_TX_PWR_LEVEL_LE_CODED_S8         = 0x1E,
+    BT_GAPC_GET_LOC_TX_PWR_LEVEL_LE_CODED_S2         = 0x1F,
+    BT_GAPC_GET_PEER_TX_PWR_LEVEL_1M                 = 0x20,
+    BT_GAPC_GET_PEER_TX_PWR_LEVEL_2M                 = 0x21,
+    BT_GAPC_GET_PEER_TX_PWR_LEVEL_LE_CODED_S8        = 0x22,
+    BT_GAPC_GET_PEER_TX_PWR_LEVEL_LE_CODED_S2        = 0x23,
+    BT_GAPC_GET_RSLV_PRIV_ADDR_ONLY                  = 0x24,
+    BT_GAPC_GET_CLK_OFF                              = 0x30,
+    BT_GAPC_GET_ROLE                                 = 0x31,
+    BT_GAPC_GET_PEER_EXT_FEATURES1                   = 0x32,
+    BT_GAPC_GET_PEER_EXT_FEATURES2                   = 0x33,
+    BT_GAPC_UPDATE_PARAMS                            = 0x40,
+    BT_GAPC_SET_LE_PING_TO                           = 0x41,
+    BT_GAPC_SET_LE_PKT_SIZE                          = 0x42,
+    BT_GAPC_SET_PHY                                  = 0x43,
+    BT_GAPC_SET_PREF_SLAVE_LATENCY                   = 0x44,
+    BT_GAPC_SET_PREF_SLAVE_EVT_DUR                   = 0x45,
+    BT_GAPC_SET_MAX_RX_SIZE_AND_TIME                 = 0x46,
+    BT_GAPC_ROLE_SWITCH                              = 0x47,
+    BT_GAPC_SET_EXIT_SNIFF                           = 0x48,
+    BT_GAPC_SET_SNIFF_MODE                           = 0x49,
+    BT_GAPC_SET_SNIFF_SUB                            = 0x4A,
+    BT_GAPC_WR_SUP_TIMEOUT                           = 0x4B,
+    BT_GAPC_BOND                                     = 0x50,
+    BT_GAPC_ENCRYPT                                  = 0x51,
+    BT_GAPC_SECURITY_REQ                             = 0x52,
+    BT_GAPC_KEY_PRESS_NOTIFICATION                   = 0x53,
+    BT_GAPC_AUTH_REQ                                 = 0x54,
+    BT_GAPC_PER_ADV_SYNC_TRANS                       = 0x60,
+    BT_GAPC_CLI_FEAT_EN                              = 0x61,
+    BT_GAPC_CTE_TX_CFG                               = 0x70,
+    BT_GAPC_CTE_RX_CFG                               = 0x71,
+    BT_GAPC_CTE_REQ_CTRL                             = 0x72,
+    BT_GAPC_CTE_RSP_CTRL                             = 0x73,
+    BT_GAPC_TX_PWR_REPORT_CTRL                       = 0x80,
+    BT_GAPC_PATH_LOSS_REPORT_CTRL                    = 0x81,
+};
+
 enum gap_gapm_actv_type
 {
     /// Set content of white list
@@ -1482,6 +1541,17 @@ typedef union ble_info_data
     int8_t rssi;
 } ble_info_data_t;
 
+/**
+ * BT-task-only request. This release supports GAP_INFO_VERSION only.
+ * Returns GAP_NO_ERROR if submitted, otherwise a GAP_* error.
+ * Valid Classic indices also receive cb_bt_event_cmp on rejection/completion
+ * (GET_PEER_VERSION, with the existing packed GAPC status/conidx format).
+ * Successful version data is delivered through bt_gap_cb_t.cb_bt_info_ind.
+ * RTOS application tasks on Arcs should use app_bt_get_peer_info().
+ */
+uint8_t bt_gap_get_peer_info(uint8_t conidx, uint8_t type);
+
+
 typedef struct ble_gap_cb
 {
     /**
@@ -1600,6 +1670,12 @@ typedef struct bt_gap_cb
      ****************************************************************************************
      */
     void (*cb_bt_conn_ind)(uint8_t conidx, uint16_t conhdl, gap_bdaddr_t *peer_addr);
+    /**
+     ****************************************************************************************
+     * @brief Handles Classic ACL disconnection event from the GAP
+     ****************************************************************************************
+     */
+    void (*cb_bt_disc_ind)(uint8_t conidx, uint16_t conhdl, uint16_t reason);
      /**
      ****************************************************************************************
      * @brief Handles sco connection event from the GAP
@@ -1624,7 +1700,19 @@ typedef struct bt_gap_cb
      ****************************************************************************************
      */
     void (*cb_bt_sniff_change_ind)(uint8_t conidx, uint8_t status, uint8_t cur_mode, uint16_t interv);
+    /**
+     ****************************************************************************************
+     * @brief Reports completion of a Classic GAP operation
+     ****************************************************************************************
+     */
+    void (*cb_bt_event_cmp)(enum bt_gapc_operation operation, uint16_t status);
 
+    /**
+     * Classic peer information, delivered in the BT task.
+     * GAP_INFO_VERSION selects lmp_version, subvers and compid (SIG company ID).
+     * The payload is valid only during this callback; copy it if needed.
+     */
+    void (*cb_bt_info_ind)(uint8_t conidx, uint8_t type, ble_info_data_t *data);
 }bt_gap_cb_t;
 
 /*
@@ -1678,17 +1766,27 @@ void ble_gap_adv_prepare(uint8_t adv_id, uint8_t type, uint8_t disc_mode, uint16
 void ble_gap_adv_gen_data(uint8_t adv_id, uint8_t nb_uuid, uint16_t *uuids);
 
 /**
+ * Build generated advertising data without changing an activity.
+ * Caller provides an ADV_DATA_LEN-byte output buffer.
+ *
+ * @return Generated advertising data length, or 0 on invalid input.
+ */
+uint8_t ble_gap_adv_gen_data_get(uint8_t nb_uuid, uint16_t *uuids,
+                                 uint8_t *adv_data);
+
+/**
  * Set advertising data.
  *
- * @param adv_len       Advertising Data Length
+ * A zero length keeps the corresponding existing data unchanged.
+ *
+ * @param adv_len       Advertising Data Length, or 0 to keep existing data
  * @param avd_data      Advertising Data
- * @param rsp_len       Scan Response Data Length
+ * @param rsp_len       Scan Response Data Length, or 0 to keep existing data
  * @param rsp_data      Scan Response Data
  *
  * @return None.
  */
 void ble_gap_adv_set_data(uint8_t adv_id, uint16_t adv_len, uint8_t *avd_data, uint16_t rsp_len, uint8_t *rsp_data);
-
 
 /**
  * Start advertising activity.
@@ -1711,6 +1809,11 @@ void ble_gap_adv_stop(uint8_t adv_id);
  * @return Adv state.
  */
 uint8_t ble_gap_get_adv_state(uint8_t adv_id);
+
+/**
+ * Get the configured advertising type.
+ */
+uint8_t ble_gap_get_adv_type(uint8_t adv_id);
 
 /**
  * Start scan activity.
@@ -1781,6 +1884,11 @@ void ble_gap_connect_update(uint8_t conidx, uint16_t conn_intv_min, uint16_t con
  * @return None.
  */
 void ble_gap_disconnect(uint8_t conidx, uint8_t reason);
+
+/**
+ * Disconnect a connection and shorten the controller supervision timeout.
+ */
+void ble_gap_immed_disconnect(uint8_t conidx, uint8_t reason);
 
 /**
  * Get connection information
@@ -1922,6 +2030,11 @@ uint16_t ble_gap_get_peer_mtu(uint8_t conidx);
  * @return status.
  */
 uint8_t ble_gap_mtu_exch(uint8_t conidx, uint8_t user_lid);
+
+/**
+ * Set the LE Ping timeout for the active connection (in 10 ms units).
+ */
+uint8_t ble_gap_set_ping_to(uint8_t conidx, uint16_t timeout);
 
 /**
  * gap set ltk nvs default_id.
@@ -2134,6 +2247,14 @@ void ble_gap_save_temp_irk(uint8_t index);
  */
 void ble_gap_2m_phy_feature_set(uint8_t flag);
 
+/**
+ * gap get bt or ble addr.
+ *
+ * @param conidx.   addr:bt or ble addr.
+ *
+ * @return 0:sucess, 0xff:failed.
+ */
+uint8_t app_gapc_get_addr(uint8_t conidx, gap_bdaddr_t *addr);
 
 #if (BT_STACK_PRESENT)
 /**
@@ -2164,7 +2285,8 @@ void bt_gap_discover_create(uint8_t own_addr_type);
  *
  * @return None.
  */
-void bt_gap_discover_start(uint8_t disc_mode, uint8_t max_count, bool get_name);
+void bt_gap_discover_start(uint8_t disc_mode, uint8_t max_count,
+                           uint8_t inq_len, bool get_name);
 
 
 /**
@@ -2186,7 +2308,7 @@ void bt_gap_discover_stop(void);
  *
  * @return None.
  */
-void bt_gap_connect(gap_bdaddr_t addr, uint8_t type, uint16_t clk_off, uint8_t page_scan_rep_mode);
+void bt_gap_connect(gap_bdaddr_t addr, uint16_t type, uint16_t clk_off, uint8_t page_scan_rep_mode);
 
 /**
  * Stop gap bt connect
@@ -2196,6 +2318,17 @@ void bt_gap_connect(gap_bdaddr_t addr, uint8_t type, uint16_t clk_off, uint8_t p
  * @return None.
  */
 void bt_gap_connect_cancel(void);
+
+
+/**
+ * Disconnect connection 
+ *
+ * @param conidx            Connection index
+ * @param reasion           Disconnect reason,but bt classic dis reason only {0x05,0x13,0x14,0x15,0x1A,0x29}
+ *
+ * @return None.
+ */
+void bt_gap_disconnect(uint8_t conidx, uint8_t reason);
 
 /**
  * Bt scan enable
@@ -2253,6 +2386,13 @@ void bt_gap_save_lk_mem_to_nvs(uint8_t conidx);
  */
 void bt_gap_delete_bond(gap_bdaddr_t *bdaddr);
 
+/** Read persisted Classic peer addresses from the BT task.
+ * addr_buf must hold NVS_COUNT_LK entries. Returns the number of addresses.
+ * Like the BLE address API, unreadable records are omitted; zero does not
+ * distinguish empty storage from a storage read failure. No keys are returned.
+ */
+uint8_t bt_gap_get_paired_addr(gap_bdaddr_t *addr_buf);
+
 /**
  * Enable bt set asic cvsd en
  *
@@ -2290,6 +2430,24 @@ void bt_gap_exit_sniff(uint8_t conidx);
  * @return None.
  */
 void bt_gap_sniff_mode(uint8_t conidx, uint16_t max_int, uint16_t min_int, uint16_t attempt, uint16_t timeout);
+
+/**
+ * Bt set default sniff enable
+ *
+ * @param enable,enable/disable sniff in the default link policy.
+ *
+ * @return None.
+ */
+void bt_gap_set_default_sniff_enable(bool enable);
+/**
+ * Bt set sniff enable
+ *
+ * @param conidx,connect index.
+ * @param enable,enable/disable sniff in the per-link policy.
+ *
+ * @return None.
+ */
+void bt_gap_set_sniff_enable(uint8_t conidx, bool enable);
 
 /**
  * Bt entry sniff sub

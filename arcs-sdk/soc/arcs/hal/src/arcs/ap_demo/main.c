@@ -127,7 +127,7 @@ int main( void )
     logInit(1, 115200);
 #endif
     CLOGD("FreeRTOS Test, OTA version = 0x%x", ap_main_header.version.version);
-    ipc_master_init(NULL);
+    ipc_link_init();
     BaseType_t xResult;
 
 #ifdef CFG_AMP_IPC_MRPC_CLIENT

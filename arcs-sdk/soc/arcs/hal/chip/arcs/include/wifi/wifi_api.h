@@ -341,7 +341,7 @@ ls_err_t wifi_sta_ps_exit(void);
  *
  * @attention
  *
- * @params   listen interval value (value < 20)
+ * @params   listen interval value (value <= 20)
  *
  * @return
  *    - LS_OK: succeed
@@ -890,12 +890,14 @@ ls_err_t wifi_ps_mode_set(wifi_ps_mode_e mode);
  * @attention
  *
  * @params
+ *   - reason: Lock reason.
+ *   - wakeup_timeout_ms: Maximum time to wait for Wi-Fi to become active.
  *
  * @return
- *    - LS_OK: succeed
- *    - others: other errors
+ *   LS_OK          Wi-Fi is active and caller owns one lock reference.
+ *   LS_ERR_TIMEOUT Wi-Fi did not become active; no lock reference is held.
  */
-ls_err_t wifi_ps_lock_acquire(uint32_t lock, bool force);
+ls_err_t wifi_ps_lock_acquire(uint32_t reason, uint32_t timeout_ms);
 
 /**
  * @brief     This API is to unblock ps.
@@ -908,7 +910,7 @@ ls_err_t wifi_ps_lock_acquire(uint32_t lock, bool force);
  *    - LS_OK: succeed
  *    - others: other errors
  */
-ls_err_t wifi_ps_lock_release(uint32_t lock);
+ls_err_t wifi_ps_lock_release(uint32_t reason);
 
 /**
  * @brief     This API set dont_wait_bcmc
@@ -980,5 +982,17 @@ ls_err_t wifi_ps_dbg_level_set(uint8_t level);
  */
 
 ls_err_t wifi_set_task_priority(uint32_t type, int priority);
+
+/**
+ * @brief     This API triggers a software reset of the WMAC.
+ *
+ * STA-only library: call from task context after scan result consumption,
+ * with STA disconnected. LS_OK confirms queuing, not recovery completion.
+ *
+ * @return
+ *    - LS_OK: the reset request was submitted successfully
+ *    - LS_FAIL: failed to submit the request (e.g. message allocation failure)
+ */
+ls_err_t wifi_trigger_sw_wmac_reset(void);
 
 #endif

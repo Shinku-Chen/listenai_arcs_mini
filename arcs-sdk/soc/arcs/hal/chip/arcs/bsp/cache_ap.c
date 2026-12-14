@@ -7,6 +7,7 @@
 #include "arcs_ap.h"
 #include "nmsis_core.h"
 #include "cache.h"
+#include "dbg_assert.h"
 
 /**
  * @brief Enables the CPU instruction cache.
@@ -219,6 +220,8 @@ void HAL_FlushInvalidateDCache(void){
  */
 void HAL_InvalidateDCache_by_Addr(uint32_t *addr, uint32_t dsize){
 #if HAL_DCACHE_VALID
+    ASSERT_ERR(((uint32_t)addr % HAL_DCACHE_CFG_LINE_SIZE) == 0);
+    ASSERT_ERR((dsize % HAL_DCACHE_CFG_LINE_SIZE) == 0);
 	unsigned long cnt = 0;
 	cnt = ((uint32_t)addr % HAL_DCACHE_CFG_LINE_SIZE + dsize + (HAL_DCACHE_CFG_LINE_SIZE - 1)) / HAL_DCACHE_CFG_LINE_SIZE;
 	MInvalDCacheLines((unsigned long)addr, (unsigned long)cnt);
@@ -238,6 +241,8 @@ void HAL_InvalidateDCache_by_Addr(uint32_t *addr, uint32_t dsize){
  */
 void HAL_FlushDCache_by_Addr(uint32_t *addr, uint32_t dsize){
 #if HAL_DCACHE_VALID
+    ASSERT_ERR(((uint32_t)addr % HAL_DCACHE_CFG_LINE_SIZE) == 0);
+    ASSERT_ERR((dsize % HAL_DCACHE_CFG_LINE_SIZE) == 0);
 	unsigned long cnt = 0;
 	cnt = ((uint32_t)addr % HAL_DCACHE_CFG_LINE_SIZE + dsize + (HAL_DCACHE_CFG_LINE_SIZE - 1)) / HAL_DCACHE_CFG_LINE_SIZE;
 	MFlushDCacheLines((unsigned long)addr, (unsigned long)cnt);
@@ -259,6 +264,8 @@ void HAL_FlushDCache_by_Addr(uint32_t *addr, uint32_t dsize){
  */
 void HAL_FlushInvalidateDCache_by_Addr(uint32_t *addr, uint32_t dsize){
 #if HAL_DCACHE_VALID
+    ASSERT_ERR(((uint32_t)addr % HAL_DCACHE_CFG_LINE_SIZE) == 0);
+    ASSERT_ERR((dsize % HAL_DCACHE_CFG_LINE_SIZE) == 0);
 	unsigned long cnt = 0;
 	cnt = ((uint32_t)addr % HAL_DCACHE_CFG_LINE_SIZE + dsize + (HAL_DCACHE_CFG_LINE_SIZE - 1)) / HAL_DCACHE_CFG_LINE_SIZE;
 	MFlushInvalDCacheLines((unsigned long)addr, (unsigned long)cnt);
@@ -278,6 +285,8 @@ void HAL_FlushInvalidateDCache_by_Addr(uint32_t *addr, uint32_t dsize){
  */
 void HAL_LockDCache_by_Addr(uint32_t *addr, uint32_t dsize){
 #if HAL_DCACHE_VALID
+    ASSERT_ERR(((uint32_t)addr % HAL_DCACHE_CFG_LINE_SIZE) == 0);
+    ASSERT_ERR((dsize % HAL_DCACHE_CFG_LINE_SIZE) == 0);
     unsigned long cnt = 0;
     cnt = ((uint32_t)addr % HAL_DCACHE_CFG_LINE_SIZE + dsize + (HAL_DCACHE_CFG_LINE_SIZE - 1)) / HAL_DCACHE_CFG_LINE_SIZE;
     MLockDCacheLines((unsigned long)addr, (unsigned long)cnt);
@@ -297,6 +306,8 @@ void HAL_LockDCache_by_Addr(uint32_t *addr, uint32_t dsize){
  */
 void HAL_UnLockDCache_by_Addr(uint32_t *addr, uint32_t dsize){
 #if HAL_DCACHE_VALID
+    ASSERT_ERR(((uint32_t)addr % HAL_DCACHE_CFG_LINE_SIZE) == 0);
+    ASSERT_ERR((dsize % HAL_DCACHE_CFG_LINE_SIZE) == 0);
     unsigned long cnt = 0;
     cnt = ((uint32_t)addr % HAL_DCACHE_CFG_LINE_SIZE + dsize + (HAL_DCACHE_CFG_LINE_SIZE - 1)) / HAL_DCACHE_CFG_LINE_SIZE;
     MUnlockDCacheLines((unsigned long)addr, (unsigned long)cnt);

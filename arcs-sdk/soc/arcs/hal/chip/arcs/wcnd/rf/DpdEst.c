@@ -2,7 +2,7 @@
 #include <math.h>
 #include <stdio.h>
 #include "DpdEst.h"
-#include "log_print.h"
+#include "rf_log.h"
 #include "rf_fxp.h"
 
 const int PREDSEL[3][5] = { {1,0,1,0,1},{1,0,1,0,1},{1,0,1,0,1} };
@@ -121,11 +121,11 @@ int16_t CalculateDpdPara(complexint16* cXSignal, complexint16* cYSignal, uint8_t
         (cYSignal + idx)->im = ((cYSignal + idx)->im) << ERROR_SHIFT;
     }
 #if DPD_LUNA_DEBUG
-    CLOGI("=========================================\n");
+    RF_LOGI("=========================================\n");
     for(int i_d=0;i_d<5;i_d++)
     {
-        CLOGI("R x_re[i].re=%d,x_re[i].im = %d\n", (cXSignal+i_d)->re, (cXSignal+i_d)->im);
-        CLOGI("R y_re[i].re=%d,y_re[i].im = %d\n", (cYSignal+i_d)->re, (cYSignal+i_d)->im);
+        RF_LOGI("R x_re[i].re=%d,x_re[i].im = %d\n", (cXSignal+i_d)->re, (cXSignal+i_d)->im);
+        RF_LOGI("R y_re[i].re=%d,y_re[i].im = %d\n", (cYSignal+i_d)->re, (cYSignal+i_d)->im);
     }
 #endif
 #if PRINTDATA
@@ -141,7 +141,7 @@ int16_t CalculateDpdPara(complexint16* cXSignal, complexint16* cYSignal, uint8_t
 #if DPD_LUNA_DEBUG
     for(int i_cc = 0; i_cc < PREDLEN;i_cc ++)
     {
-        CLOGI("cCrossMartix[%d].re=%d,cCrossMartix[i].im = %d\n",i_cc,cCrossMartix[i_cc].re,cCrossMartix[i_cc].im);
+        RF_LOGI("cCrossMartix[%d].re=%d,cCrossMartix[i].im = %d\n",i_cc,cCrossMartix[i_cc].re,cCrossMartix[i_cc].im);
     }
 #endif
     CalculatePara(cCrossMartix, cLegcyPara, cParaEst, iOrder,iMem, iIterNum, uGainOffset);
@@ -258,18 +258,18 @@ void CalculateCrossMatrix(complexint16* cXSignal, complexint16* cYSignal, uint8_
                 (cCrossMartix + cCrossIdx)->im = (cCrossMartixBuffer[idxO][idxM].im + (1 << (ERROR_SHIFT - 1 + CROSS_SHIFT))) >> (ERROR_SHIFT+CROSS_SHIFT);
                 cCrossIdx = cCrossIdx + 1;
             #if DPD_LUNA_DEBUG
-                CLOGI("cCrossMartixBufferR[%d][%d].re=%d,im = %d\n",idxO,idxM,cCrossMartixBuffer[idxO][idxM].re,cCrossMartixBuffer[idxO][idxM].im);
+                RF_LOGI("cCrossMartixBufferR[%d][%d].re=%d,im = %d\n",idxO,idxM,cCrossMartixBuffer[idxO][idxM].re,cCrossMartixBuffer[idxO][idxM].im);
             #endif
             }
         }
     }
 #if 0
-    CLOGD("cCrossMartix:");
+    RF_LOGD("cCrossMartix:");
     for (int idxM = 0;idxM < MAX_MEMORY;idxM++)
     {
         for (int idxO = 0;idxO < MAX_ORDER;idxO++)
         {
-            CLOGD("%10d  %10d\n", (cCrossMartix + (idxO + MAX_ORDER * idxM))->re, (cCrossMartix + (idxO + MAX_ORDER * idxM))->im);
+            RF_LOGD("%10d  %10d\n", (cCrossMartix + (idxO + MAX_ORDER * idxM))->re, (cCrossMartix + (idxO + MAX_ORDER * idxM))->im);
         }
     }
 #endif
@@ -606,7 +606,7 @@ void CalculateTimeEst(complexint16* cXSignal, complexint16* cYSignal, uint8_t uT
         *iFracDelay = iFracTmp;
     }
 
-    //CLOGD("uMaxIdx=%d\n", uMaxIdx);
+    //RF_LOGD("uMaxIdx=%d\n", uMaxIdx);
 
     //uTxPower = uTxPower >> 11;
     return;
@@ -644,7 +644,7 @@ void CalculateDcEst(complexint16* cYSignal, complexint16* cDcEstRx)
     cDcEst16.im = (int16_t)(cDcEst.im);
     cDcEstRx->re = cDcEst.re;
     cDcEstRx->im = cDcEst.im;
-    //CLOGD("cDcEst.re=%d im=%d\n", cDcEst.re, cDcEst.im);
+    //RF_LOGD("cDcEst.re=%d im=%d\n", cDcEst.re, cDcEst.im);
     for (int idx = 0;idx < SEL_LEN; idx++)
     {
         *(cYSignal + idx) = ComplexSub16(cYSignal+idx, &cDcEst16);
@@ -669,7 +669,7 @@ inline void CalculatePowerEst(complexint16* cYSignal, uint32_t* uPower)
     cDcEst.im = (cDcEst.im + (1 << 11)) >> 12;
     cDcEst16.re = (int16_t)(cDcEst.re);
     cDcEst16.im = (int16_t)(cDcEst.im);
-    //CLOGD("cDcEst.re=%d im=%d\n", cDcEst.re, cDcEst.im);
+    //RF_LOGD("cDcEst.re=%d im=%d\n", cDcEst.re, cDcEst.im);
     for (int idx = 0; idx < SEL_LEN; idx++)
     {
         *(cYSignal + idx) = ComplexSub16(cYSignal+idx, &cDcEst16);
@@ -801,5 +801,5 @@ void TxIqEst(complexint16* cYSignal,int16_t iIntdelay, int16_t* iC21, int16_t* i
     *iC22 = (int16_t)(((int32_t)1 <<22) / g22);
     //gx2_fix = (((uint64_t)iI2Sum << 30) / iQ2Sum); //Q30
     //g_fix = fix_sqrt(gx2_fix); //Q15
-    //CLOGW("g_fix=%d g21=%d g22=%d iC21=%d iC22=%d\n", g_fix, g21, g22, *iC21, *iC22);
+    //RF_LOGW("g_fix=%d g21=%d g22=%d iC21=%d iC22=%d\n", g_fix, g21, g22, *iC21, *iC22);
 }

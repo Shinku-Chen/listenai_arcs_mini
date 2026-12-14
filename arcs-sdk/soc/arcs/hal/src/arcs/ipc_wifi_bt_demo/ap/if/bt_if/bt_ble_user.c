@@ -32,7 +32,7 @@
 
 #include "bt_stack_hal.h"
 
-#if !defined(CFG_AMP_IPC_SLAVE)
+#if !defined(CFG_AMP_IPC_WIFI_HOST)
 #include "bt_ble_hal.h"
 #include "bt_lea_hal.h"
 #endif
@@ -229,7 +229,7 @@ uint8_t debug_adv_date[] = {0x02,0x01,0x05,
 0x03,0x03,0x12,0x18,0x05,0xff,0x66,0x79,0x30,0x02,0x03,0x19,0xc1,0x03,0x06,0x08,0x32,0x33,0x34,0x35,0x36};
 #endif
 
-#if !defined(CFG_AMP_IPC_SLAVE)
+#if !defined(CFG_AMP_IPC_WIFI_HOST)
 void bt_stack_ble_enable_cmp(uint16_t status)
 {
     uint16_t flags = 0;

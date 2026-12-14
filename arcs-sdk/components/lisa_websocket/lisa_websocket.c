@@ -11,11 +11,14 @@
 #include "lisa_time.h"
 #include "lisa_semaphore.h"
 
+#include <errno.h>
 #include <nopoll.h>
 #include <nopoll_private.h>
 
 #define WS_SEND_RETRY_COUNT           (CONFIG_LISA_WEBSOCKET_SEND_RETRY_COUNT)
 #define WS_SEND_RETRY_DELAY           (CONFIG_LISA_WEBSOCKET_SEND_RETRY_DELAY_NS)
+/* lwIP 首次 TCP RTO 为 1000ms，放宽至 4000ms 避免单次弱网重传触发误杀 */
+#define WS_PENDING_WRITE_TIMEOUT_MS   (4000U)
 #define SEND_STACK_SIZE               (CONFIG_LISA_WEBSOCKET_THREAD_STACK_SIZE)
 #define WS_QUEUE_COUNT                (CONFIG_LISA_WEBSOCKET_QUEUE_COUNT)
 #define WS_PINGPONG_TIMEOUT_MS        (CONFIG_LISA_WEBSOCKET_PING_PONG_TIMEOUT_MS)
@@ -44,6 +47,7 @@ struct lisa_ws {
     uint32_t pong_max_time_ms;
     uint32_t last_ping_sent_ms; /* 硬速率限制：距上次 PING 至少隔 pong_max_time_ms */
     uint8_t ping_pong_lost_cnt;
+    volatile bool heartbeat_disabled;
     lisa_thread_t *thread;
     noPollCtx *nopoll_ctx;
     noPollConn *nopoll_conn;
@@ -465,41 +469,88 @@ static int lisa_websocket_msg_recv_proc(lisa_ws_t *ins, noPollConn *nopoll_conn)
     return 0;
 }
 
+static bool lisa_websocket_is_transient_send_errno(int err_no)
+{
+    return err_no == 0 ||
+           err_no == NOPOLL_EWOULDBLOCK ||
+           err_no == EAGAIN ||
+           err_no == ENOBUFS ||
+           err_no == ENOMEM;
+}
+
+static int lisa_websocket_flush_pending_write(noPollConn *nopoll_conn, uint32_t max_wait_ms)
+{
+    uint32_t start_ms = lisa_os_get_tick_ms();
+
+    while (nopoll_conn_pending_write_bytes(nopoll_conn) > 0) {
+        if (!nopoll_conn_is_ok(nopoll_conn)) {
+            LISA_NLOGE("pending write aborted: conn not ok, pending:%d",
+                       nopoll_conn_pending_write_bytes(nopoll_conn));
+            return -1;
+        }
+
+        errno = 0;
+        int rc = nopoll_conn_complete_pending_write(nopoll_conn);
+        if (nopoll_conn_pending_write_bytes(nopoll_conn) == 0) {
+            return 0;
+        }
+
+        if (rc < 0 && !lisa_websocket_is_transient_send_errno(errno)) {
+            LISA_NLOGE("pending write flush failed, rc:%d, errno:%d, pending:%d, ok:%d",
+                       rc, errno, nopoll_conn_pending_write_bytes(nopoll_conn),
+                       nopoll_conn_is_ok(nopoll_conn));
+            return -1;
+        }
+
+        if ((uint32_t)(lisa_os_get_tick_ms() - start_ms) >= max_wait_ms) {
+            LISA_NLOGE("pending write flush timeout, rc:%d, errno:%d, pending:%d, ok:%d",
+                       rc, errno, nopoll_conn_pending_write_bytes(nopoll_conn),
+                       nopoll_conn_is_ok(nopoll_conn));
+            return -1;
+        }
+
+        nopoll_sleep(WS_SEND_RETRY_DELAY);
+    }
+
+    return 0;
+}
+
 static int lisa_websocket_msg_normal_send(noPollConn *nopoll_conn, lisa_ws_msg_t *msg)
 {
     int err = -1;
     int retry = 0;
 
+    if (lisa_websocket_flush_pending_write(nopoll_conn, WS_PENDING_WRITE_TIMEOUT_MS) != 0) {
+        return -1;
+    }
+
     do {
+        errno = 0;
         if (msg->m_type == LISA_WS_TEXT) {
             err = nopoll_conn_send_text(nopoll_conn, msg->m_msg, msg->m_size);
         } else if (msg->m_type == LISA_WS_BIN) {
             err = nopoll_conn_send_binary(nopoll_conn, msg->m_msg, msg->m_size);
         }
 
-        if (err == -1) {
-            LISA_NLOGE("websocket msg send failed");
-            return err;
-        } else if (err == -2) {
+        /* nopoll_conn_send_frame 在 EWOULDBLOCK 时会把整帧挂入 pending_write 再返回 -2；
+         * 此时必须刷出 pending_write，不能再次调用 send_text/send_binary 造成重复封帧或误判 -1。 */
+        if (nopoll_conn_pending_write_bytes(nopoll_conn) > 0) {
+            return lisa_websocket_flush_pending_write(nopoll_conn, WS_PENDING_WRITE_TIMEOUT_MS);
+        }
+
+        if (err == -2) {
             /* need to retry */
             nopoll_sleep(WS_SEND_RETRY_DELAY);
-            if (retry++ == 3) {
-                LISA_NLOGE("websocket msg send retry failed");
+            if (++retry >= WS_SEND_RETRY_COUNT) {
+                LISA_NLOGE("websocket msg send retry failed, errno:%d, ok:%d, len:%d",
+                           errno, nopoll_conn_is_ok(nopoll_conn), msg->m_size);
                 return -1;
             }
-        } else if (err >= 0) {
-            /* pending write */
-            int cnt = WS_SEND_RETRY_COUNT;
-            while (nopoll_conn_pending_write_bytes(nopoll_conn) && cnt) {
-                nopoll_conn_complete_pending_write(nopoll_conn);
-                nopoll_sleep(WS_SEND_RETRY_DELAY);
-                cnt--;
-            }
-
-            if ((cnt == 0) && (nopoll_conn_pending_write_bytes(nopoll_conn) > 0)) {
-                LISA_NLOGE("nopoll_conn_send_frame, retry timeout");
-                return -1;
-            }
+        } else if (err < 0) {
+            LISA_NLOGE("websocket msg send failed, err:%d, errno:%d, pending:%d, ok:%d, len:%d",
+                       err, errno, nopoll_conn_pending_write_bytes(nopoll_conn),
+                       nopoll_conn_is_ok(nopoll_conn), msg->m_size);
+            return -1;
         }
     } while (err == -2);
 
@@ -528,22 +579,19 @@ static int lisa_websocket_msg_send(noPollConn *nopoll_conn, lisa_ws_msg_t *msg)
 static int lisa_websocket_msg_send_proc(lisa_ws_t *ins, noPollConn *nopoll_conn)
 {
     lisa_ws_msg_t msg;
-    uint8_t cnt = WS_SEND_RETRY_COUNT;
 
-    /* pending msg send first */
-    while (nopoll_conn_pending_write_bytes(nopoll_conn) && cnt--) {
-        nopoll_conn_complete_pending_write(nopoll_conn);
-        nopoll_sleep(WS_SEND_RETRY_DELAY);
-    }
-
-    if ((cnt == 0) && (nopoll_conn_pending_write_bytes(nopoll_conn) > 0)) {
-        LISA_NLOGE("nopoll_conn_send_frame, retry timeout");
+    /* pending msg send first; if pending write cannot flush, force reconnect */
+    if (lisa_websocket_flush_pending_write(nopoll_conn, WS_PENDING_WRITE_TIMEOUT_MS) != 0) {
+        return -1;
     }
 
     int err = lisa_queue_pop(ins->tx_msg_queue, &msg, sizeof(lisa_ws_msg_t), 20);
     if (err == 0 && msg.m_msg != NULL) {
         err = lisa_websocket_msg_send(nopoll_conn, &msg);
         lisa_websocket_msg_complete(&msg, err == 0 ? LISA_WS_OK : LISA_WS_COMMON_ERR);
+        if (err != 0 && (nopoll_conn_pending_write_bytes(nopoll_conn) > 0 || !nopoll_conn_is_ok(nopoll_conn))) {
+            return -1;
+        }
     }
 
     return 0;
@@ -636,6 +684,7 @@ static int lisa_websocket_nopoll_send_recv_proc(lisa_ws_t *ins)
 {
     uint32_t ping_sent_time_ms = 0;
     bool pong_pending = false;
+    bool heartbeat_paused = false;
     ins->last_ping_sent_ms = 0;
     ins->ping_pong_lost_cnt = 0;
 
@@ -654,7 +703,10 @@ static int lisa_websocket_nopoll_send_recv_proc(lisa_ws_t *ins)
         }
         send_cost_time = lisa_os_get_tick_ms();
         /* min block time: 20ms */
-        lisa_websocket_msg_send_proc(ins, ins->nopoll_conn);
+        if (lisa_websocket_msg_send_proc(ins, ins->nopoll_conn) != 0) {
+            LISA_NLOGE("websocket pending write stalled, closing conn for reconnect");
+            break;
+        }
         send_cost_time = lisa_os_get_tick_ms() - send_cost_time;
         /* clamp: 单次慢发送不应撑大 pong 等待预算 */
         if ((uint32_t)send_cost_time > ins->pong_max_time_ms) {
@@ -666,30 +718,47 @@ static int lisa_websocket_nopoll_send_recv_proc(lisa_ws_t *ins)
         lisa_websocket_msg_recv_proc(ins, ins->nopoll_conn);
 
 #if CONFIG_NOPOLL_DELIVER_PONG_FRAME_ENABLED
-        /* Keep one outstanding PING so a new send cannot postpone its timeout. */
-        uint32_t now_ms = lisa_os_get_tick_ms();
-        if (!pong_pending && (now_ms - ins->last_ping_sent_ms) >= ins->pong_max_time_ms) {
-            (void)nopoll_conn_send_ping(ins->nopoll_conn);
-            ping_sent_time_ms = lisa_os_get_tick_ms();
-            ins->last_ping_sent_ms = ping_sent_time_ms;
-            pong_pending = true;
-        }
-        err = lisa_semaphore_take(ins->pong_sem, 0);
-        if (err == 0) {
-            pong_pending = false;
-            ins->ping_pong_lost_cnt = 0;
-        } else if (pong_pending &&
-                   (lisa_os_get_tick_ms() - ping_sent_time_ms) >= (ins->pong_max_time_ms + send_cost_time)) {
-            LISA_NLOGE("recv websocket pong msg timeout, curr:%lu, last:%lu, "
-                       "timeout:%lu, send cost time:%d, lost cnt:%d",
-                       (unsigned long)(uint32_t)lisa_os_get_tick_ms(),
-                       (unsigned long)ping_sent_time_ms,
-                       (unsigned long)ins->pong_max_time_ms, send_cost_time,
-                       ins->ping_pong_lost_cnt);
-            pong_pending = false;
-            if (++ins->ping_pong_lost_cnt >= WS_PINGPONG_RETRY_CNT) {
+        if (ins->heartbeat_disabled) {
+            if (!heartbeat_paused || pong_pending) {
+                pong_pending = false;
                 ins->ping_pong_lost_cnt = 0;
-                break;
+                heartbeat_paused = true;
+            }
+            (void)lisa_semaphore_take(ins->pong_sem, 0);
+        } else {
+            if (heartbeat_paused) {
+                heartbeat_paused = false;
+                pong_pending = false;
+                ins->ping_pong_lost_cnt = 0;
+                ins->last_ping_sent_ms = lisa_os_get_tick_ms();
+                (void)lisa_semaphore_take(ins->pong_sem, 0);
+            }
+
+            /* Keep one outstanding PING so a new send cannot postpone its timeout. */
+            uint32_t now_ms = lisa_os_get_tick_ms();
+            if (!pong_pending && (now_ms - ins->last_ping_sent_ms) >= ins->pong_max_time_ms) {
+                (void)nopoll_conn_send_ping(ins->nopoll_conn);
+                ping_sent_time_ms = lisa_os_get_tick_ms();
+                ins->last_ping_sent_ms = ping_sent_time_ms;
+                pong_pending = true;
+            }
+            err = lisa_semaphore_take(ins->pong_sem, 0);
+            if (err == 0) {
+                pong_pending = false;
+                ins->ping_pong_lost_cnt = 0;
+            } else if (pong_pending &&
+                       (lisa_os_get_tick_ms() - ping_sent_time_ms) >= (ins->pong_max_time_ms + send_cost_time)) {
+                LISA_NLOGE("recv websocket pong msg timeout, curr:%lu, last:%lu, "
+                           "timeout:%lu, send cost time:%d, lost cnt:%d",
+                           (unsigned long)(uint32_t)lisa_os_get_tick_ms(),
+                           (unsigned long)ping_sent_time_ms,
+                           (unsigned long)ins->pong_max_time_ms, send_cost_time,
+                           ins->ping_pong_lost_cnt);
+                pong_pending = false;
+                if (++ins->ping_pong_lost_cnt >= WS_PINGPONG_RETRY_CNT) {
+                    ins->ping_pong_lost_cnt = 0;
+                    break;
+                }
             }
         }
 #endif
@@ -951,4 +1020,14 @@ lisa_ws_err_e lisa_ws_cfg_get(lisa_ws_t *ws, lisa_ws_request_t *req)
     req->on_data = ws->inter_on_data;
 
     return 0;
+}
+
+lisa_ws_err_e lisa_ws_set_heartbeat_enabled(lisa_ws_t *ins, bool enabled)
+{
+    if (ins == NULL) {
+        return LISA_WS_COMMON_ERR;
+    }
+
+    ins->heartbeat_disabled = !enabled;
+    return LISA_WS_OK;
 }

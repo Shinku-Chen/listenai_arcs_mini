@@ -38,11 +38,8 @@
 #define IPC_MSG_WAIT_COMPLETE(flags) \
     (!(flags & (IPC_MSG_FLAG_WAIT_ACK | IPC_MSG_FLAG_WAIT_CFM)))
 
-#ifdef CFG_AMP_IPC_MASTER
-#define IPC_MSG_LEN_MAX        IPC_MASTER_MSG_BUF_SIZE
-#else
-#define IPC_MSG_LEN_MAX        IPC_SLAVE_MSG_BUF_SIZE
-#endif
+/* Longest message this core can receive. */
+#define IPC_MSG_LEN_MAX        IPC_LOCAL_RX_MSG_BUF_SIZE
 
 #define IPC_MSG_POOL_SIZE          4
 
@@ -94,6 +91,10 @@ struct ipc_msg_mgmt {
     void (*print)(struct ipc_msg_mgmt*);
     void (*drain)(struct ipc_msg_mgmt*);
 };
+
+
+const char *ipc_eid_fmt(union ipc_eid eid, char *buf, uint32_t len);
+const char *ipc_msg_flags_fmt(uint32_t flags, char *buf, uint32_t len);
 
 struct ipc_msg_mgmt* ipc_msg_mgmt_init(void *priv, uint32_t pool_size);
 int32_t ipc_msg_send(struct ipc_ep *ep, void *data, uint32_t len, void *resp, uint32_t timeout_ms);

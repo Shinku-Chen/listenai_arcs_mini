@@ -282,6 +282,9 @@ int voice_player_platform_init(void)
         LOGE("Failed to create tts player");
         return -1;
     }
+    /* 流式 TTS 在 MCP 工具调用或长句间合成停顿可能超过默认 3s (retry=6)，
+     * 调整为 12 (约 6s)；正常流结束由 HTTP EOF 立即返回，打断由取消标志 50ms 唤醒。 */
+    app_player_set_http_read_retry_count(tts_player, 12U);
 
     music_player = app_player_create("music");
     if (music_player == NULL) {

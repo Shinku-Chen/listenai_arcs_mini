@@ -320,7 +320,7 @@ pbuf_alloc(pbuf_layer layer, u16_t length, pbuf_type type)
       return NULL;
   }
   LWIP_DEBUGF(PBUF_DEBUG | LWIP_DBG_TRACE, ("pbuf_alloc(length=%"U16_F") == %p\n", length, (void *)p));
-#if defined(CFG_AMP_IPC_TCPIP) && defined(CFG_AMP_IPC_MASTER)
+#if defined(CFG_AMP_IPC_MRPC_SERVER_LWIP)
   p->flags = PBUF_FLAG_IPC;
 #endif
   return p;
@@ -404,7 +404,7 @@ pbuf_alloced_custom(pbuf_layer l, u16_t length, pbuf_type type, struct pbuf_cust
   } else {
     payload = NULL;
   }
-#if defined(CFG_AMP_IPC_TCPIP) && defined(CFG_AMP_IPC_MASTER)
+#if defined(CFG_AMP_IPC_MRPC_SERVER_LWIP)
   pbuf_init_alloced_pbuf(&p->pbuf, payload, length, length, type, PBUF_FLAG_IS_CUSTOM | PBUF_FLAG_IPC);
 #else
   pbuf_init_alloced_pbuf(&p->pbuf, payload, length, length, type, PBUF_FLAG_IS_CUSTOM);

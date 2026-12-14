@@ -45,6 +45,13 @@ typedef int (*app_player_pa_ctrl_cb_t)(int onoff);
  */
 typedef void (*app_player_pcm_output_cb_t)(char *data, int size);
 
+/**
+ * @brief PCM 流不连续回调函数类型（Seek 或切换音频流）
+ * @param fade_out_ms 丢弃旧输出前的淡出时长（毫秒）
+ * @return 0: 成功, 其他值: 失败
+ */
+typedef int (*app_player_pcm_discontinuity_cb_t)(uint32_t fade_out_ms);
+
 // ==================== 音频焦点管理类型（可选功能） ====================
 
 #ifdef CONFIG_APP_PLAYER_AUDIO_FOCUS
@@ -289,6 +296,33 @@ int app_player_set_decode_prepared_count(app_player_t *player, uint32_t count);
  * @note    需要在app_player_play/prepare前设置，当前已创建的readstream实例不会立即生效
  */
 int app_player_set_readstream_buf_size(app_player_t *player, uint32_t size);
+
+/**
+ * @brief   设置播放器 HTTP 底层读超时重试次数（每次约 500ms）
+ * @param   player 播放器实例
+ * @param   count 重试次数，0 为非法参数
+ * @return  APP_PLAYER_OK 成功，其他表示错误
+ * @note    需要在首次播放前（IDLE 状态）设置
+ */
+int app_player_set_http_read_retry_count(app_player_t *player, uint32_t count);
+
+/**
+ * @brief   设置播放器是否启用 HTTP 异步预取缓存
+ * @param   player 播放器实例
+ * @param   enabled true 启用（受 Kconfig 控制），false 强制关闭
+ * @return  APP_PLAYER_OK 成功，其他表示错误
+ * @note    需要在首次播放前（IDLE 状态）设置
+ */
+int app_player_set_http_prefetch(app_player_t *player, bool enabled);
+
+/**
+ * @brief   设置播放器 HTTP 异步预取的起播水位（字节）
+ * @param   player 播放器实例
+ * @param   start_size 起播水位，0 表示首包即播
+ * @return  APP_PLAYER_OK 成功，其他表示错误
+ * @note    需要在首次播放前（IDLE 状态）设置
+ */
+int app_player_set_http_prefetch_start_size(app_player_t *player, uint32_t start_size);
 
 /**
  * @brief   跳转到指定位置

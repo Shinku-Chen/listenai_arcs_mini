@@ -220,11 +220,11 @@ int main(void)
 
     ls_wifi_init();
 
-#ifdef SYS_PSM
-    vrtc_init();
-#endif
 #if CONFIG_PM
     pm_init();
+#endif
+#ifdef SYS_PSM
+    vrtc_init();
 #endif
     rtos_start_scheduler();
     return 0;

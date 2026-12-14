@@ -15,35 +15,45 @@
 #include "ipc_types.h"
 #include "amp_shared.h"
 
-/*
- * IPC log forwarding direction. CFG_IPC_PRINT_WRITER / CFG_IPC_PRINT_READER
- * are normally provided by the build system and are independent of the IPC
- * master/slave role. Legacy builds that only define CFG_IPC_PRINT fall back
- * to the historical role-based direction: slave = writer, master = reader.
- */
-#if defined(CFG_IPC_PRINT) && !defined(CFG_IPC_PRINT_WRITER) && !defined(CFG_IPC_PRINT_READER)
-#if defined(CFG_AMP_IPC_SLAVE)
-#define CFG_IPC_PRINT_WRITER 1
-#else
-#define CFG_IPC_PRINT_READER 1
-#endif
-#endif
-
-#define IPC_SLAVE_MSG_BUF_CNT              16
-#define IPC_MASTER_MSG_BUF_CNT             16
-
-#ifdef CFG_AMP_IPC_WIFI_CHAN
+#if defined(CFG_AMP_IPC_WIFI_HOST) || defined(CFG_AMP_IPC_WIFI_MAC)
 #include "ipc_wifi_shared.h"
 #endif
 #ifdef CFG_AMP_IPC_BT_CHAN
 #include "ipc_bt_shared.h"
 #endif
 
-/// Size, in bytes, of IPC buffers for command
-#define IPC_SLAVE_MSG_BUF_SIZE            96
 
-/// Size, in bytes, of IPC buffers for response/print
-#define IPC_MASTER_MSG_BUF_SIZE            64
+#ifndef IPC_CORE_NUM
+#define IPC_CORE_NUM                       2
+#endif
+
+#ifndef IPC_HART0_RX_MSG_BUF_SIZE
+#define IPC_HART0_RX_MSG_BUF_SIZE          96
+#endif
+#ifndef IPC_HART1_RX_MSG_BUF_SIZE
+#define IPC_HART1_RX_MSG_BUF_SIZE         64
+#endif
+
+#ifndef IPC_HART0_RX_MSG_BUF_CNT
+#define IPC_HART0_RX_MSG_BUF_CNT           16
+#endif
+#ifndef IPC_HART1_RX_MSG_BUF_CNT
+#define IPC_HART1_RX_MSG_BUF_CNT          16
+#endif
+
+
+/*
+ * This core view of the two queues. Derived from the physical core, so nothing
+ * on the message path needs to know which core owns the link.
+ */
+#if defined(BOOT_HARTID) && (BOOT_HARTID == 1)
+#define IPC_LOCAL_RX_MSG_BUF_SIZE          IPC_HART1_RX_MSG_BUF_SIZE
+#define IPC_REMOTE_RX_MSG_BUF_SIZE         IPC_HART0_RX_MSG_BUF_SIZE
+#else
+#define IPC_LOCAL_RX_MSG_BUF_SIZE          IPC_HART0_RX_MSG_BUF_SIZE
+#define IPC_REMOTE_RX_MSG_BUF_SIZE         IPC_HART1_RX_MSG_BUF_SIZE
+#endif
+
 
 
 /*"Please do not modify it; its value is determined by the layout of IPC RAM in the .ld file.
@@ -51,48 +61,50 @@
 #define IPC_SHARED_HDR_ADDR             0x20050000
 #define IPC_PATTERN1                    0x4950435F
 #define IPC_PATTERN2                    0x69736F6B
-#define IPC_BUSY                        0x00000000    /*BUSY*/
+
+
+#define IPC_INIT                        0x00000000    /*INIT*/
 #define IPC_READY                       0x52454459    /*REDY*/
 #define IPC_CFG_SIZE                    128
 
-struct ipc_slave_buf
+struct ipc_hart0_rx_buf
 {
-    uint32_t data[IPC_SLAVE_MSG_BUF_SIZE / 4]; ///< Message data
+    uint32_t data[IPC_HART0_RX_MSG_BUF_SIZE / 4]; ///< Message data
 };
 
-struct ipc_epmsg_slave_msg
+struct ipc_epmsg_hart0_rx
 {
     struct ipc_epmsg ephdr;
-    struct ipc_slave_buf buf;
+    struct ipc_hart0_rx_buf buf;
 };
 
-struct ipc_master_buf
+struct ipc_hart1_rx_buf
 {
-    uint32_t data[IPC_MASTER_MSG_BUF_SIZE / 4]; ///< Message data
+    uint32_t data[IPC_HART1_RX_MSG_BUF_SIZE / 4]; ///< Message data
 };
 
-struct ipc_epmsg_master_msg
+struct ipc_epmsg_hart1_rx
 {
     struct ipc_epmsg ephdr;
-    struct ipc_master_buf buf;
+    struct ipc_hart1_rx_buf buf;
 };
 
-struct ipc_slave_msg_tag
+struct ipc_hart0_rx_msg_tag
 {
     struct vring_hdr   ring;
-    struct vring_desc  desc[IPC_SLAVE_MSG_BUF_CNT];
-    struct vring_avail avail[IPC_SLAVE_MSG_BUF_CNT];
-    struct vring_ready ready[IPC_SLAVE_MSG_BUF_CNT];
-    struct ipc_epmsg_slave_msg items[IPC_SLAVE_MSG_BUF_CNT];
+    struct vring_desc  desc[IPC_HART0_RX_MSG_BUF_CNT];
+    struct vring_avail avail[IPC_HART0_RX_MSG_BUF_CNT];
+    struct vring_ready ready[IPC_HART0_RX_MSG_BUF_CNT];
+    struct ipc_epmsg_hart0_rx items[IPC_HART0_RX_MSG_BUF_CNT];
 };
 
-struct ipc_master_msg_tag
+struct ipc_hart1_rx_msg_tag
 {
     struct vring_hdr   ring;
-    struct vring_desc  desc[IPC_MASTER_MSG_BUF_CNT];
-    struct vring_avail avail[IPC_MASTER_MSG_BUF_CNT];
-    struct vring_ready ready[IPC_MASTER_MSG_BUF_CNT];
-    struct ipc_epmsg_master_msg items[IPC_MASTER_MSG_BUF_CNT];
+    struct vring_desc  desc[IPC_HART1_RX_MSG_BUF_CNT];
+    struct vring_avail avail[IPC_HART1_RX_MSG_BUF_CNT];
+    struct vring_ready ready[IPC_HART1_RX_MSG_BUF_CNT];
+    struct ipc_epmsg_hart1_rx items[IPC_HART1_RX_MSG_BUF_CNT];
 };
 
 struct __attribute__((aligned(4))) ipc_shared_hdr
@@ -119,11 +131,12 @@ struct __attribute__((aligned(4))) ipc_shared_env_tag
 {
     volatile struct ipc_shared_hdr hdr;
     volatile uint32_t state;
-    volatile struct ipc_signal master_signal;
-    volatile struct ipc_signal slave_signal;
-    volatile struct ipc_slave_msg_tag slave_msg_buf;
-    volatile struct ipc_master_msg_tag master_msg_buf;
-#ifdef CFG_AMP_IPC_WIFI_CHAN
+    volatile struct ipc_signal hart_signal[IPC_CORE_NUM];
+
+    volatile struct ipc_hart0_rx_msg_tag hart0_rx_msg_buf;
+    volatile struct ipc_hart1_rx_msg_tag hart1_rx_msg_buf;
+
+#if defined(CFG_AMP_IPC_WIFI_HOST) || defined(CFG_AMP_IPC_WIFI_MAC)
     volatile struct ipc_wifi_shared_env wifi;
 #endif
 #ifdef CFG_AMP_IPC_BT_CHAN
@@ -134,9 +147,18 @@ struct __attribute__((aligned(4))) ipc_shared_env_tag
     volatile struct amp_shared_info amp_shared;
 };
 
+
 #define __SHAREDRAM_AMP_IPC_ENV __attribute__ ((section("SHAREDRAM_AMP_IPC_ENV")));
 
+/*
+ * Receive queue of one hart, by hart id. Returns NULL for an unknown hart.
+ * This is the only way core code should reach a receive ring; nothing above
+ * ipc_mem.c should mention hart0_rx_msg_buf / hart1_rx_msg_buf.
+ */
+volatile struct vring_hdr *ipc_shared_rx_queue(uint32_t hart);
+
 void ipc_mem_init(void);
-int32_t ipc_mem_validate(void);
+
+int32_t ipc_shared_layout_check(void);
 
 #endif

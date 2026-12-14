@@ -449,7 +449,7 @@ ls_err_t ls_event_init(void)
 	}
 
 	event_inited = true;
-	CLOGV(EVENT_TAG "inited\n");
+	EVENT_LOGD(EVENT_TAG "inited\n");
 	return LS_OK;
 }
 

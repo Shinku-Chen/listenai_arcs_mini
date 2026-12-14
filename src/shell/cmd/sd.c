@@ -11,6 +11,9 @@
 #include "cmd.h"
 #include "shell.h"
 
+/* 应用层音乐播放器由 arcs-mini 提供，弱引用以便不带该业务播放器的工程仍可链接。 */
+extern int voice_player_play_music_url(const char *url) __attribute__((weak));
+
 #define TAG "shell-sd"
 
 #define SD_ROOT_DIR  "/SD:/"
@@ -167,10 +170,37 @@ static int cmd_sd_scan(int argc, char **argv)
 	return 0;
 }
 
+static int cmd_sd_play(int argc, char **argv)
+{
+	Shell *shell = shellGetCurrent();
+	const char *path;
+	int ret;
+
+	if (argc < 1 || argv[0] == NULL || argv[0][0] == '\0') {
+		shellPrint(shell, "用法: sd play /SD:/XXX.mp3\r\n");
+		return -1;
+	}
+
+	path = argv[0];
+	if (strncmp(path, SD_ROOT_DIR, strlen(SD_ROOT_DIR)) != 0) {
+		shellPrint(shell, "sd play 只支持 /SD:/ 下的音频文件\r\n");
+		return -1;
+	}
+	if (voice_player_play_music_url == NULL) {
+		shellPrint(shell, "音乐播放器未启用\r\n");
+		return -1;
+	}
+
+	ret = voice_player_play_music_url(path);
+	shellPrint(shell, "sd play: %s ret=%d\r\n", path, ret);
+	return ret;
+}
+
 static int cmd_sd_help(int argc, char **argv);
 
 static const struct listen_cmd_t g_sd_cmds[] = {
 	{"scan",  cmd_sd_scan,  "扫描 SD 卡，列出根目录内容"},
+	{"play",  cmd_sd_play,  "播放 SD 卡音频，例如 sd play /SD:/XXX.mp3"},
 	{"help",  cmd_sd_help,  NULL},
 };
 

@@ -59,7 +59,7 @@ enum
     /// WiFi task stack size
     FHOST_WIFI_STACK_SIZE = 768,
     /// Control task stack size
-    FHOST_CNTRL_STACK_SIZE = 512,
+    FHOST_CNTRL_STACK_SIZE = 640,
     /// RX task stack size
     FHOST_RX_STACK_SIZE = 768,
     /// TX task stack size

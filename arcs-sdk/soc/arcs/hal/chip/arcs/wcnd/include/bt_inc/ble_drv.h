@@ -114,6 +114,8 @@ enum lsip_sleep_state
  *  - EM fetch: 30us (worst case at 26Mhz)
  *  - HW logic: 10us (worst case at 26Mhz)
  */
+
+
 #if (RF_MAX2830_SUPPORT == 1)
 #if (CHIP == vega || CHIP == vegap || CHIP == arcs || CHIP == vegah) 
 #define MAX2830_WRITE_SPI_CONSUME_TIME_US 30
@@ -122,12 +124,15 @@ enum lsip_sleep_state
 #define MAX2830_WRITE_SPI_CONSUME_TIME_US 0
 #define IP_PREFETCH_TIME_US       (100+MAX2830_WRITE_SPI_CONSUME_TIME_US)
 #endif
+#define COEX_TXRXPWR_UP_INC       (0)
 #else //(RF_MAX2830_SUPPORT == 1)
 #define MAX2830_WRITE_SPI_CONSUME_TIME_US 0
+#define COEX_TXRXPWR_UP_INC       (20)
+
 #if (SINGLE_RUN_ON_DUAL)                                                                                                                                                        
-#define IP_PREFETCH_TIME_US       (110)
+#define IP_PREFETCH_TIME_US       (110 + COEX_TXRXPWR_UP_INC)
 #else
-#define IP_PREFETCH_TIME_US       (100)
+#define IP_PREFETCH_TIME_US       (100 + COEX_TXRXPWR_UP_INC)
 #endif
 #endif //(RF_MAX2830_SUPPORT == 1)
 
@@ -148,7 +153,7 @@ enum lsip_sleep_state
 #if (CHIP == vega || CHIP == vegap)// || CHIP == vegah)
 #define IP_PREFETCHABORT_TIME_US  (171)//(140) // modify by jiangsheng.shi, 2022.07.07
 #else
-#define IP_PREFETCHABORT_TIME_US  (140)
+#define IP_PREFETCHABORT_TIME_US  (140 + COEX_TXRXPWR_UP_INC)
 #endif
 
 
@@ -180,6 +185,11 @@ enum lsip_sleep_state
 #define    RESET_TO_MAIN          0xB4B4B4B4
 /// Reset platform and reload FW
 #define    RESET_AND_LOAD_FW      0xC3C3C3C3
+
+
+#ifndef BT_TXPWR_ADAPT_EN
+#define BT_TXPWR_ADAPT_EN       (0)
+#endif
 
 /*
  * ENUMERATIONS
@@ -260,6 +270,17 @@ typedef struct
 } lsip_time_t;
 
 
+/// Feedback on our last 2-DH3 / 2-DH5 carried by a received ACL packet (txpwr_rx_ind)
+enum bt_txpwr_tx_fb
+{
+    /// No 2-DH3 / 2-DH5 waiting for feedback, header not usable, peer FLOW = STOP, or not master
+    BT_TXPWR_TX_FB_NONE,
+    /// 2-DH3 / 2-DH5 acknowledged (ARQN = 1)
+    BT_TXPWR_TX_FB_ACK,
+    /// 2-DH3 / 2-DH5 not acknowledged although the peer answered (ARQN = 0)
+    BT_TXPWR_TX_FB_NAK,
+};
+
 /// API functions of the RF driver that are used by the BLE or BT software
 struct ble_rf_api
 {
@@ -299,6 +320,8 @@ struct ble_rf_api
     uint8_t wakeup_delay;
     /// RF do calibration
     int (*calibrate)(void *param);
+    /// Per-packet ACL RX report for local TX power adaptation (may be NULL). Must stay the last field.
+    void (*txpwr_rx_ind)(uint8_t link_id, bool sync_ok, int8_t rssi, uint32_t clock, uint8_t tx_fb);
 };
 
 #if ((CHIP != vega) && (CHIP != vegap))
@@ -438,6 +461,13 @@ struct lsip_nvds_api
  * FUNCTION DECLARATIONS
  ****************************************************************************************
  */
+
+#if (BT_TXPWR_ADAPT_EN)
+void bt_txpwr_adapt_init(void);
+void bt_txpwr_adapt_rx_ind(uint8_t link_id, bool sync_ok, int8_t rssi, uint32_t clock, uint8_t tx_fb);
+void trx_en_tx_pwr_table_select(uint8_t stat);
+#endif
+
 
 /// @} BLE_DRV
 ///

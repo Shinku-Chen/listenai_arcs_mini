@@ -28,13 +28,14 @@ set(IPC_COMMON_INCLUDES
     ${CMAKE_CURRENT_SOURCE_DIR}/service
     ${CMAKE_CURRENT_SOURCE_DIR}/service/wifi/mrpc
     ${CMAKE_CURRENT_SOURCE_DIR}/service/bt/mrpc
-    ${CMAKE_CURRENT_SOURCE_DIR}/service/bt_s2m/mrpc
+    ${CMAKE_CURRENT_SOURCE_DIR}/service/bt_c2h/mrpc
     ${CMAKE_CURRENT_SOURCE_DIR}/service/lwip/mrpc
     ${CMAKE_CURRENT_SOURCE_DIR}/service/nvs/mrpc
     ${CMAKE_CURRENT_SOURCE_DIR}/service/flash_if/mrpc
     ${CMAKE_CURRENT_SOURCE_DIR}/service/luna/mrpc
-    ${CMAKE_CURRENT_SOURCE_DIR}/service/utils_s2m/mrpc
-    ${CMAKE_CURRENT_SOURCE_DIR}/service/utils_m2s/mrpc
+    ${CMAKE_CURRENT_SOURCE_DIR}/service/sysinfo/mrpc
+    ${CMAKE_CURRENT_SOURCE_DIR}/service/ap_pm_lock/mrpc
+    ${CMAKE_CURRENT_SOURCE_DIR}/service/pm/mrpc
     ${ARCS_HAL_LIB_PATH}/chip/${CHIP}/driver/private_include
     ${ARCS_HAL_LIB_PATH}/chip/${CHIP}/driver/spiflash
     ${ARCS_HAL_LIB_PATH}/chip/${CHIP}/rtos/rtos_al
@@ -61,266 +62,66 @@ if(CONFIG_ARCS_HAL_IPC)
     listenai_library_named(ipc)
     target_include_directories(ipc PRIVATE ${IPC_COMMON_INCLUDES})
     target_compile_options(ipc PRIVATE -include arcs_ap.h)
-
     listenai_compile_definitions(CFG_AMP_IPC=1)
 
-    if(CONFIG_WIFI_LWIP_DIFF_CORE)
-        listenai_compile_definitions(
-            CFG_AMP_IPC_WIFI_CHAN=1
-            CFG_AMP_IPC_TCPIP=1
-        )
-    endif()
-
-    # IPC log forwarding direction. Explicit writer/reader options take
-    # precedence; when only the legacy CONFIG_ARCS_HAL_IPC_PRINT/CFG_IPC_PRINT
-    # switch is set, fall back to the historical role-based direction
-    # (slave = writer, master = reader).
-    set(IPC_PRINT_WRITER FALSE)
-    set(IPC_PRINT_READER FALSE)
-    if(CONFIG_ARCS_HAL_IPC_PRINT_WRITER OR CONFIG_ARCS_HAL_IPC_PRINT_READER)
-        set(IPC_PRINT_WRITER ${CONFIG_ARCS_HAL_IPC_PRINT_WRITER})
-        set(IPC_PRINT_READER ${CONFIG_ARCS_HAL_IPC_PRINT_READER})
-    elseif(CONFIG_ARCS_HAL_IPC_PRINT OR CFG_IPC_PRINT)
-        if(CONFIG_ARCS_HAL_IPC_SLAVE)
-            set(IPC_PRINT_WRITER TRUE)
-        else()
-            set(IPC_PRINT_READER TRUE)
-        endif()
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_PRINT OR CFG_IPC_PRINT)
-        listenai_compile_definitions(CFG_IPC_PRINT=1)
-    endif()
-    if(IPC_PRINT_WRITER)
-        listenai_compile_definitions(CFG_IPC_PRINT_WRITER=1)
-    endif()
-    if(IPC_PRINT_READER)
-        listenai_compile_definitions(CFG_IPC_PRINT_READER=1)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MASTER)
-        listenai_compile_definitions(CFG_AMP_IPC_MASTER=1)
-    elseif(CONFIG_ARCS_HAL_IPC_SLAVE)
-        listenai_compile_definitions(CFG_AMP_IPC_SLAVE=1)
-    else()
-        message(FATAL_ERROR "Invalid configuration: ARCS_HAL_IPC_MASTER or ARCS_HAL_IPC_SLAVE must be enabled")
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_HALT_BY_PEER_CORE)
-        listenai_compile_definitions(CFG_AMP_IPC_HALT_BY_PEER_CORE=1)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_HALT_PEER_CORE)
-        listenai_compile_definitions(CFG_AMP_IPC_HALT_PEER_CORE=1)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_FLASH_AGENT)
-        listenai_compile_definitions(CFG_AMP_IPC_FLASH_AGENT=1)
-    endif()
-
-    if(CFG_AMP_IPC_MASTER_INDICATION OR (CONFIG_WIFI_LWIP_DIFF_CORE AND CONFIG_ARCS_HAL_IPC_MASTER))
-        listenai_compile_definitions(CFG_AMP_IPC_INDICATION=1)
-    endif()
-
-    if(CFG_AMP_IPC_BT_CHAN)
-        listenai_compile_definitions(CFG_AMP_IPC_BT_CHAN=1)
-    endif()
-
-    if(CFG_IPC_TEST_CASE OR CONFIG_IPC_TEST_CASE)
-        listenai_compile_definitions(IPC_TEST_CASE)
-        target_include_directories(ipc PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/mrpc/test/master2slave
-            ${CMAKE_CURRENT_SOURCE_DIR}/mrpc/test/slave2master
-        )
-    endif()
-
-    listenai_library_sources(
-        utils/ipc_utils.c
-        utils/amp_shared.c
-        core/ipc_core.c
-        core/ipc_msg.c
-        core/ipc_mem.c
-        core/ipc_ep.c
-        core/ipc_platform.c
-        core/ipc_queue.c
-        core/ipc_rx_task.c
-        service/ipc_mrpc_service.c
+    # Both images must use the same physical-hart receive queue layout.
+    listenai_compile_definitions(
+        IPC_HART0_RX_MSG_BUF_SIZE=${CONFIG_ARCS_HAL_IPC_HART0_RX_MSG_BUF_SIZE}
+        IPC_HART1_RX_MSG_BUF_SIZE=${CONFIG_ARCS_HAL_IPC_HART1_RX_MSG_BUF_SIZE}
     )
-
-    if(CONFIG_ARCS_HAL_IPC_MASTER)
-        listenai_library_sources(role/ipc_master.c)
-
-        if(CONFIG_WIFI_LWIP_DIFF_CORE)
-            listenai_library_sources(service/wifi/ipc_master_wifi.c)
-        endif()
-
-        if(CFG_AMP_IPC_BT_CHAN)
-            listenai_library_sources(service/bt/ipc_master_bt.c)
-        endif()
-
-        if(CFG_IPC_TEST_CASE OR CONFIG_IPC_TEST_CASE)
-            listenai_library_sources(
-                mrpc/test/master2slave/mrpc_m2s_test_api_client.c
-                mrpc/test/slave2master/mrpc_s2m_test_api_server.c
-                core/ipc_test.c
-            )
-        endif()
-
+    math(EXPR hart0_unaligned "${CONFIG_ARCS_HAL_IPC_HART0_RX_MSG_BUF_SIZE} % 4")
+    math(EXPR hart1_unaligned "${CONFIG_ARCS_HAL_IPC_HART1_RX_MSG_BUF_SIZE} % 4")
+    if(hart0_unaligned OR hart1_unaligned)
+        message(FATAL_ERROR "IPC receive message sizes must be multiples of four")
     endif()
-
-    if(CONFIG_ARCS_HAL_IPC_SLAVE)
-        listenai_library_sources(
-            role/ipc_slave.c
-        )
-
-        if(NOT CONFIG_ARCS_HAL_PM)
-            listenai_library_sources(service/event/ipc_event_fwd.c)
-        endif()
-
-        if(CONFIG_WIFI_LWIP_DIFF_CORE)
-            listenai_library_sources(service/wifi/ipc_slave_wifi.c)
-        endif()
-
-        if(CFG_AMP_IPC_BT_CHAN)
-            listenai_library_sources(service/bt/ipc_slave_bt.c)
-        endif()
-
-        if(CFG_IPC_TEST_CASE OR CONFIG_IPC_TEST_CASE)
-            listenai_library_sources(
-                mrpc/test/master2slave/mrpc_m2s_test_api_server.c
-                mrpc/test/slave2master/mrpc_s2m_test_api_client.c
-                core/ipc_test.c
-            )
-        endif()
-
+    if(CONFIG_ARCS_HAL_IPC_PRINT_WRITER AND CONFIG_ARCS_HAL_IPC_PRINT_READER)
+        message(FATAL_ERROR "An IPC console endpoint cannot be both reader and writer")
     endif()
-
-    if(IPC_PRINT_READER)
+    foreach(feature HALT_BY_PEER_CORE HALT_PEER_CORE FLASH_AGENT PRINT_WRITER PRINT_READER WIFI_HOST WIFI_MAC)
+        if(CONFIG_ARCS_HAL_IPC_${feature})
+            listenai_compile_definitions(CFG_AMP_IPC_${feature}=1)
+        endif()
+    endforeach()
+    if(CONFIG_ARCS_HAL_IPC_WIFI_HOST AND CONFIG_ARCS_HAL_IPC_WIFI_MAC)
+        message(FATAL_ERROR "WiFi IPC host and MAC must reside on different cores")
+    endif()
+    if(CONFIG_ARCS_HAL_IPC_WIFI_HOST)
+        listenai_compile_definitions(CFG_AMP_IPC_INDICATION=1)
+        listenai_library_sources(service/wifi/ipc_wifi_host.c)
+    endif()
+    if(CONFIG_ARCS_HAL_IPC_WIFI_MAC)
+        listenai_library_sources(service/wifi/ipc_wifi_mac.c)
+    endif()
+    listenai_library_sources(
+        utils/ipc_utils.c utils/amp_shared.c
+        core/ipc_core.c core/ipc_msg.c core/ipc_mem.c core/ipc_ep.c
+        core/ipc_platform.c core/ipc_queue.c core/ipc_rx_task.c
+        role/ipc_link.c service/ipc_mrpc_service.c service/event/ipc_event_fwd.c
+    )
+    if(CONFIG_ARCS_HAL_IPC_PRINT_READER)
         listenai_library_sources(debug/ipc_dbg_reader.c)
     endif()
-
-    if(IPC_PRINT_WRITER)
+    if(CONFIG_ARCS_HAL_IPC_PRINT_WRITER)
         listenai_library_sources(debug/ipc_dbg_writer.c)
     endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_SERVER)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_SERVER=1)
-        listenai_library_sources(mrpc/mrpc_server.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_CLIENT)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_CLIENT=1)
-        listenai_library_sources(mrpc/mrpc_client.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_SERVER_LWIP)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_SERVER_LWIP=1)
-        listenai_library_sources(service/lwip/mrpc/mrpc_lwip_api_server.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_SERVER_BT)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_SERVER_BT=1)
-        listenai_library_sources(service/bt/mrpc/mrpc_bt_api_server.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_SERVER_BT_S2M)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_SERVER_BT_S2M=1)
-        listenai_library_sources(service/bt_s2m/mrpc/mrpc_bt_s2m_api_server.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_CLIENT_LWIP)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_CLIENT_LWIP=1)
-        listenai_library_sources(service/lwip/mrpc/mrpc_lwip_api_client.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_CLIENT_BT)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_CLIENT_BT=1)
-        listenai_library_sources(service/bt/mrpc/mrpc_bt_api_client.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_CLIENT_BT_S2M)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_CLIENT_BT_S2M=1)
-        listenai_library_sources(service/bt_s2m/mrpc/mrpc_bt_s2m_api_client.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_SERVER_WIFI)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_SERVER_WIFI=1)
-        listenai_library_sources(service/wifi/mrpc/mrpc_wifi_api_server.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_CLIENT_WIFI)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_CLIENT_WIFI=1)
-        listenai_library_sources(service/wifi/mrpc/mrpc_wifi_api_client.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_CLIENT_NVS)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_CLIENT_NVS=1)
-        listenai_library_sources(service/nvs/mrpc/mrpc_nvs_api_client.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_SERVER_NVS)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_SERVER_NVS=1)
-        listenai_library_sources(service/nvs/mrpc/mrpc_nvs_api_server.c)
-    endif()
-
+    foreach(side CLIENT SERVER)
+        string(TOLOWER ${side} side_lower)
+        if(CONFIG_ARCS_HAL_IPC_MRPC_${side})
+            listenai_compile_definitions(CFG_AMP_IPC_MRPC_${side}=1)
+            listenai_library_sources(mrpc/mrpc_${side_lower}.c)
+        endif()
+        foreach(service WIFI LWIP BT BT_C2H NVS FLASH_IF SYSINFO PM LUNA AP_PM_LOCK)
+            if(CONFIG_ARCS_HAL_IPC_MRPC_${side}_${service})
+                string(TOLOWER ${service} service_lower)
+                listenai_compile_definitions(CFG_AMP_IPC_MRPC_${side}_${service}=1)
+                listenai_library_sources(service/${service_lower}/mrpc/mrpc_${service_lower}_api_${side_lower}.c)
+            endif()
+        endforeach()
+    endforeach()
     if(CONFIG_ARCS_HAL_IPC_MRPC_CLIENT_FLASH_IF)
-        listenai_compile_definitions(
-            CFG_AMP_IPC_MRPC_CLIENT_FLASH_IF=1
-            CFG_FLASH_IF=1
-        )
-        listenai_library_sources(service/flash_if/mrpc/mrpc_flash_if_api_client.c)
+        listenai_compile_definitions(CFG_FLASH_IF=1)
     endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_SERVER_FLASH_IF)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_SERVER_FLASH_IF=1)
-        listenai_library_sources(service/flash_if/mrpc/mrpc_flash_if_api_server.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_CLIENT_UTILS_S2M)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_CLIENT_UTILS_S2M=1)
-        listenai_library_sources(service/utils_s2m/mrpc/mrpc_utils_s2m_api_client.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_SERVER_UTILS_S2M)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_SERVER_UTILS_S2M=1)
-        listenai_library_sources(service/utils_s2m/mrpc/mrpc_utils_s2m_api_server.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_CLIENT_UTILS_M2S)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_CLIENT_UTILS_M2S=1)
-        listenai_library_sources(service/utils_m2s/mrpc/mrpc_utils_m2s_api_client.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_SERVER_UTILS_M2S)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_SERVER_UTILS_M2S=1)
-        listenai_library_sources(service/utils_m2s/mrpc/mrpc_utils_m2s_api_server.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_CLIENT_LUNA)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_CLIENT_LUNA=1)
-        listenai_library_sources(service/luna/mrpc/mrpc_luna_api_client.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_SERVER_LUNA)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_SERVER_LUNA=1)
-        listenai_library_sources(service/luna/mrpc/mrpc_luna_api_server.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_CLIENT_AP_PM_LOCK)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_CLIENT_AP_PM_LOCK=1)
-        listenai_library_sources(service/ap_pm_lock/mrpc/mrpc_ap_pm_lock_api_client.c)
-    endif()
-
-    if(CONFIG_ARCS_HAL_IPC_MRPC_SERVER_AP_PM_LOCK)
-        listenai_compile_definitions(CFG_AMP_IPC_MRPC_SERVER_AP_PM_LOCK=1)
-        listenai_library_sources(service/ap_pm_lock/mrpc/mrpc_ap_pm_lock_api_server.c)
-    endif()
-
-    listenai_library_compile_options_ifdef(
-        CONFIG_ARCS_HAL_WARNING_DISABLE
-        PRIVATE
-        -w
-    )
+    listenai_library_compile_options_ifdef(CONFIG_ARCS_HAL_WARNING_DISABLE PRIVATE -w)
 else()
     target_include_directories(${LISTENAI_CURRENT_LIBRARY} PRIVATE ${IPC_STUB_INCLUDES})
     listenai_library_sources(utils/ipc_utils_stub.c)

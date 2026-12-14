@@ -248,6 +248,14 @@ int lsc_set_config(lsc_config_t *cfg);
 int lsc_set_device_mode(lsc_device_mode_t device_mode);
 
 /**
+ * @brief 启用或暂停 LSC WebSocket 心跳保活
+ *
+ * @param enabled true 启用心跳，false 暂停心跳
+ * @retval 0： 成功
+ */
+int lsc_set_ws_heartbeat_enabled(bool enabled);
+
+/**
  * @brief 获取lschat模块当前的JWT令牌
  *
  * @return 当前的JWT令牌，如果未认证则返回NULL

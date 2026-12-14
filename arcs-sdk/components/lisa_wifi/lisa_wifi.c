@@ -112,11 +112,11 @@ static void lisa_wifi_cb_post(lisa_wifi_cb_event_t event)
 
 #if CONFIG_WIFI_LWIP_DIFF_CORE
 #if CONFIG_WIFI
-#include "ipc_slave_wifi.h"
+#include "ipc_wifi_mac.h"
 #include "net_al.h"
 #include "wifi_api.h"
 #elif CONFIG_LWIP
-#include "ipc_master_wifi.h"
+#include "ipc_wifi_host.h"
 #include "wlif.h"
 #endif
 #endif
@@ -241,6 +241,7 @@ static int single_core_wifi_init(lisa_wifi_ops_t *ops)
         .max_scan_num = LISA_WIFI_MAX_SCAN_NUM,
         .get_mac = ops->custom_mac,
         .get_temp = ls_read_temp_voltage,
+        .api_concurrency_safe = 0,
     };
 
     memset(_sshram, 0, (_eshram - _sshram));
@@ -323,6 +324,7 @@ static int diff_core_wifi_init(void)
         .max_scan_num = LISA_WIFI_MAX_SCAN_NUM,
         .get_mac = custom_get_wifi_mac,
         .get_temp = ls_read_temp_voltage,
+        .api_concurrency_safe = 0,
     };
     ls_crypto_init();
 
@@ -403,12 +405,12 @@ int lisa_wifi_init(lisa_wifi_ops_t *ops)
 #if CONFIG_WIFI
 static int app_wifi_ipc_init(void)
 {
-    struct ipc_slave_wifi_ops wifi_ops = {
+    struct ipc_wifi_mac_ops wifi_ops = {
         .tx = net_ipc_send,
         .rx_cfm = net_ipc_rx_cfm,
     };
 
-    int ret = ipc_slave_wifi_init(&wifi_ops);
+    int ret = ipc_wifi_mac_init(&wifi_ops);
     if (ret != 0) {
         return ret;
     }
@@ -423,12 +425,12 @@ SYS_INIT(app_wifi_ipc_init, SYS_INIT_LEVEL_PRE_DEVICES_INIT, SYS_INIT_SUB_PRIORI
 #elif CONFIG_LWIP
 static int app_wifi_ipc_init(void)
 {
-    struct ipc_master_wifi_ops wifi_ops = {
+    struct ipc_wifi_host_ops wifi_ops = {
         .tx_data_cfm = wlif_tx_cfm,
         .rx_data = wlif_rx_buf_forward,
     };
 
-    return ipc_master_wifi_init(&wifi_ops);
+    return ipc_wifi_host_init(&wifi_ops);
 }
 
 SYS_INIT(app_wifi_ipc_init, SYS_INIT_LEVEL_PRE_DEVICES_INIT, SYS_INIT_SUB_PRIORITY_EARLY);

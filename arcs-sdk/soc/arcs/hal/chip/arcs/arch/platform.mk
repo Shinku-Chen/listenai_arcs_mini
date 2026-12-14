@@ -155,11 +155,13 @@ ifeq ($(CONFIG_HARTID),1)
 
 COREFLAGS  += -DBOOT_HARTID=1
 COREFLAGS  += -DMBX_CP_WORK=1
+COREFLAGS  += -DCONFIG_HAL_LSF_SERVER=1
 LDFLAGS    += -DBOOT_HARTID=1
 else
 
 COREFLAGS  += -DBOOT_HARTID=0
 COREFLAGS  += -DMBX_AP_WORK=1
+COREFLAGS  += -DCONFIG_HAL_LSF_CLIENT=1
 LDFLAGS    += -DBOOT_HARTID=0
 endif
 endif
@@ -226,24 +228,20 @@ CFLAGS += -DBT_WIFI_COEX
 endif
 ifeq ("$(strip $(CFG_AMP_IPC))", "1")
 CFLAGS += -DCFG_AMP_IPC=1
-ifeq ("$(strip $(CFG_AMP_IPC_MASTER))", "1")
-ifeq ("$(strip $(CFG_AMP_IPC_SLAVE))", "1")
-$(error CFG_AMP_IPC_MASTER and CFG_AMP_IPC_SLAVE cannot both be 1)
+ifeq ("$(strip $(CFG_AMP_IPC_WIFI_HOST))", "1")
+CFLAGS += -DCFG_AMP_IPC_WIFI_HOST=1
 endif
-CFLAGS += -DCFG_AMP_IPC_MASTER=1
-else
-ifeq ("$(strip $(CFG_AMP_IPC_SLAVE))", "1")
-CFLAGS += -DCFG_AMP_IPC_SLAVE=1
+ifeq ("$(strip $(CFG_AMP_IPC_WIFI_MAC))", "1")
+CFLAGS += -DCFG_AMP_IPC_WIFI_MAC=1
 endif
+ifeq ("$(strip $(BT_CFG_LOCAL_HOST))", "1")
+CFLAGS += -DBT_CFG_LOCAL_HOST=1
 endif
-ifeq ("$(filter 1,$(strip $(CFG_AMP_IPC_MASTER)) $(strip $(CFG_AMP_IPC_SLAVE)))", "")
-$(error CFG_AMP_IPC is enabled; set exactly one of CFG_AMP_IPC_MASTER=1 or CFG_AMP_IPC_SLAVE=1)
+ifeq ("$(strip $(BT_CFG_LOCAL_CONTROLLER))", "1")
+CFLAGS += -DBT_CFG_LOCAL_CONTROLLER=1
 endif
-ifeq ("$(strip $(CFG_IPC_PRINT))", "1")
-CFLAGS += -DCFG_IPC_PRINT=1
-endif
-ifeq ("$(strip $(CFG_AMP_IPC_WIFI_CHAN))", "1")
-CFLAGS += -DCFG_AMP_IPC_WIFI_CHAN=1
+ifeq ("$(strip $(CFG_AMP_IPC_WIFI_HOST))$(strip $(CFG_AMP_IPC_WIFI_MAC))", "11")
+$(error CFG_AMP_IPC_WIFI_HOST and CFG_AMP_IPC_WIFI_MAC cannot both be 1)
 endif
 ifeq ("$(strip $(CFG_AMP_IPC_BT_CHAN))", "1")
 CFLAGS += -DCFG_AMP_IPC_BT_CHAN=1
@@ -266,8 +264,8 @@ endif
 ifeq ("$(strip $(CFG_AMP_IPC_MRPC_CLIENT_BT))", "1")
 CFLAGS += -DCFG_AMP_IPC_MRPC_CLIENT_BT=1
 endif
-ifeq ("$(strip $(CFG_AMP_IPC_MRPC_CLIENT_BT_S2M))", "1")
-CFLAGS += -DCFG_AMP_IPC_MRPC_CLIENT_BT_S2M=1
+ifeq ("$(strip $(CFG_AMP_IPC_MRPC_CLIENT_BT_C2H))", "1")
+CFLAGS += -DCFG_AMP_IPC_MRPC_CLIENT_BT_C2H=1
 endif
 ifeq ("$(strip $(CFG_AMP_IPC_MRPC_SERVER_WIFI))", "1")
 CFLAGS += -DCFG_AMP_IPC_MRPC_SERVER_WIFI=1
@@ -275,8 +273,8 @@ endif
 ifeq ("$(strip $(CFG_AMP_IPC_MRPC_SERVER_BT))", "1")
 CFLAGS += -DCFG_AMP_IPC_MRPC_SERVER_BT=1
 endif
-ifeq ("$(strip $(CFG_AMP_IPC_MRPC_SERVER_BT_S2M))", "1")
-CFLAGS += -DCFG_AMP_IPC_MRPC_SERVER_BT_S2M=1
+ifeq ("$(strip $(CFG_AMP_IPC_MRPC_SERVER_BT_C2H))", "1")
+CFLAGS += -DCFG_AMP_IPC_MRPC_SERVER_BT_C2H=1
 endif
 ifeq ("$(strip $(CFG_AMP_IPC_MRPC_CLIENT_WIFI))", "1")
 CFLAGS += -DCFG_AMP_IPC_MRPC_CLIENT_WIFI=1
@@ -293,26 +291,23 @@ endif
 ifeq ("$(strip $(CFG_AMP_IPC_HALT_BY_PEER_CORE))", "1")
 CFLAGS += -DCFG_AMP_IPC_HALT_BY_PEER_CORE=1
 endif
-ifeq ("$(strip $(CFG_AMP_IPC_TCPIP))", "1")
-CFLAGS += -DCFG_AMP_IPC_TCPIP=1
-endif
 ifeq ("$(strip $(CFG_AMP_IPC_MRPC_SERVER_FLASH_IF))", "1")
 CFLAGS += -DCFG_AMP_IPC_MRPC_SERVER_FLASH_IF=1
 endif
 ifeq ("$(strip $(CFG_AMP_IPC_MRPC_CLIENT_FLASH_IF))", "1")
 CFLAGS += -DCFG_AMP_IPC_MRPC_CLIENT_FLASH_IF=1
 endif
-ifeq ("$(strip $(CFG_AMP_IPC_MRPC_CLIENT_UTILS_S2M))", "1")
-CFLAGS += -DCFG_AMP_IPC_MRPC_CLIENT_UTILS_S2M=1
+ifeq ("$(strip $(CFG_AMP_IPC_MRPC_CLIENT_SYSINFO))", "1")
+CFLAGS += -DCFG_AMP_IPC_MRPC_CLIENT_SYSINFO=1
 endif
-ifeq ("$(strip $(CFG_AMP_IPC_MRPC_SERVER_UTILS_S2M))", "1")
-CFLAGS += -DCFG_AMP_IPC_MRPC_SERVER_UTILS_S2M=1
+ifeq ("$(strip $(CFG_AMP_IPC_MRPC_SERVER_SYSINFO))", "1")
+CFLAGS += -DCFG_AMP_IPC_MRPC_SERVER_SYSINFO=1
 endif
-ifeq ("$(strip $(CFG_AMP_IPC_MRPC_CLIENT_UTILS_M2S))", "1")
-CFLAGS += -DCFG_AMP_IPC_MRPC_CLIENT_UTILS_M2S=1
+ifeq ("$(strip $(CFG_AMP_IPC_MRPC_CLIENT_PM))", "1")
+CFLAGS += -DCFG_AMP_IPC_MRPC_CLIENT_PM=1
 endif
-ifeq ("$(strip $(CFG_AMP_IPC_MRPC_SERVER_UTILS_M2S))", "1")
-CFLAGS += -DCFG_AMP_IPC_MRPC_SERVER_UTILS_M2S=1
+ifeq ("$(strip $(CFG_AMP_IPC_MRPC_SERVER_PM))", "1")
+CFLAGS += -DCFG_AMP_IPC_MRPC_SERVER_PM=1
 endif
 ifeq ("$(strip $(CFG_AMP_IPC_MRPC_CLIENT_LUNA))", "1")
 CFLAGS += -DCFG_AMP_IPC_MRPC_CLIENT_LUNA=1
@@ -358,15 +353,13 @@ ifeq ("$(strip $(CONFIG_PM))", "1")
 CFLAGS += -DCONFIG_PM=1
 #In dual-core applications, the last core to enter sleep is the primary core;
 #in single-core applications, only the primary core exists.
-ifeq ("$(strip $(CFG_AMP_IPC))", "1")
-ifeq ("$(strip $(CFG_AMP_IPC_SLAVE))", "1")
+
+ifeq ("$(strip $(CFG_PM_CORE_PRIMARY))","1")
 CFLAGS += -DPM_CORE_PRIMARY=1
 else
 CFLAGS += -DPM_CORE_PRIMARY=0
 endif
-else
-CFLAGS += -DPM_CORE_PRIMARY=1
-endif
+
 else
 CFLAGS += -DCONFIG_PM=0
 endif
@@ -395,6 +388,10 @@ ifeq ("$(strip $(CONFIG_PM_HEAP_IN_PSRAM))", "1")
 CFLAGS += -DCONFIG_PM_HEAP_IN_PSRAM=1
 endif
 
+ifeq ("$(strip $(CONFIG_PM_CALENDAR))", "1")
+CFLAGS += -DCONFIG_PM_CALENDAR=1
+endif
+
 endif
 
 ifeq ("$(strip $(CFG_MQTT_TEST))", "1")
@@ -415,4 +412,12 @@ endif
 
 ifeq ("$(strip $(CONFIG_AON_LDO_TUNE))", "1")
 CFLAGS += -DCONFIG_AON_LDO_TUNE=1
+endif
+
+ifeq ("$(strip $(CFG_VRTC))", "1")
+CFLAGS += -DCFG_VRTC=1
+endif
+
+ifeq ("$(strip $(CFG_VRTC_PROXY))", "1")
+CFLAGS += -DCFG_VRTC_PROXY=1
 endif

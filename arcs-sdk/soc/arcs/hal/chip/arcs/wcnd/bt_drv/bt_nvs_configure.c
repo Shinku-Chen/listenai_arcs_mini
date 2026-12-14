@@ -9,7 +9,7 @@
 #include "nvs_priv.h"
 #include "spiflash.h"
 #include "ble_plf_config.h"
-#include "bt_storage_port.h"
+#include "bt_inc/bt_storage_port.h"
 #include "log_print.h"
 //#include "src_configure.h"
 

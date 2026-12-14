@@ -25,6 +25,7 @@
 
 #include "aud_mgr.h"
 #include "aud_mgr_sbc.h"
+#include "aud_mgr_call.h"
 /*
  * MACROS
  ****************************************************************************************
@@ -84,6 +85,13 @@ audio_service_t *audio_mgr_install_svr(uint8_t audio_type)
         break;
         case AUD_TYPE_MSBC :
         {
+            status = audio_mgr_get_call_svr(aud_svr, audio_type);
+        }
+        break;
+        case AUD_TYPE_CVSD :
+        case AUD_TYPE_TONE :
+        {
+            status = audio_mgr_get_call_svr(aud_svr, audio_type);
         }
         break;
         default : break;

@@ -30,6 +30,7 @@ CFLAGS = -I$(TOPDIR)/include/rtos \
 		 -I$(TOPDIR)/include/aud \
 		 -I$(TOPDIR)/modules/audio/api \
 		 -I$(TOPDIR)/modules/audio/aud_alg \
+		 -I$(TOPDIR)/modules/codec/api \
 		 -I$(TOPDIR)/src/bt/bt_audio/api \
 		 -I./
 

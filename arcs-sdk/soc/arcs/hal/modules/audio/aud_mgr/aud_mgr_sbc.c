@@ -186,6 +186,27 @@ uint16_t app_mgr_sbc_decode_req(uint8_t audio_bfi)
     return aud_send_msg_to_pro(AUD_PRO_MSG_DEC_REQ, sizeof(aud_pro_dec_t), &dec_info);
 }
 
+static uint16_t app_mgr_sbc_fill_decode_input(void)
+{
+    uint16_t read_len;
+    uint16_t available_len;
+    uint16_t free_len;
+
+    free_len = AUD_SBC_DEC_IN_BUF_SIZE - sbc_mgr_env->sbc_pro_buf.dec_in_len;
+    available_len = aud_buf_data_len(&sbc_mgr_env->sbc_in_buf);
+    read_len = (available_len < free_len) ? available_len : free_len;
+    if(read_len == 0)
+    {
+        return 0;
+    }
+
+    read_len = aud_buf_data_out(&sbc_mgr_env->sbc_in_buf, read_len,
+                                sbc_mgr_env->sbc_pro_buf.dec_in_buf +
+                                sbc_mgr_env->sbc_pro_buf.dec_in_len);
+    sbc_mgr_env->sbc_pro_buf.dec_in_len += read_len;
+    return read_len;
+}
+
 uint16_t app_mgr_sbc_encode_req(void)
 {
     aud_pro_enc_t enc_info;
@@ -204,8 +225,7 @@ uint16_t app_mgr_sbc_check_start_process(void)
         aud_packet_info_t pkt_info;
         
         CLOGD("[sbc]start process!");
-        aud_buf_data_out(&sbc_mgr_env->sbc_in_buf, AUD_SBC_DEC_IN_BUF_SIZE, sbc_mgr_env->sbc_pro_buf.dec_in_buf);
-        sbc_mgr_env->sbc_pro_buf.dec_in_len = AUD_SBC_DEC_IN_BUF_SIZE;
+        app_mgr_sbc_fill_decode_input();
         //point to sbc_out_buf!!!
         sbc_mgr_env->sbc_pro_buf.dec_out_buf = aud_buf_data_in_ptr(&sbc_mgr_env->sbc_out_buf);
         //aud_buf_data_out(&sbc_mgr_env->sbc_pkt_dcsp.pkt_dscp, sizeof(aud_packet_info_t), &pkt_info);
@@ -230,10 +250,8 @@ uint16_t app_mgr_sbc_process_one_frame(uint8_t type)
         && (AUD_STATE_GET(sbc_mgr_env->sbc_state, AUD_MGR_STATE_PRO_MSK) != AUD_MGR_STATE_PROCESSING))
     {
         aud_packet_info_t pkt_info;
-        aud_buf_data_out(&sbc_mgr_env->sbc_in_buf, AUD_SBC_DEC_IN_BUF_SIZE - sbc_mgr_env->sbc_pro_buf.dec_in_len, \
-                        sbc_mgr_env->sbc_pro_buf.dec_in_buf + sbc_mgr_env->sbc_pro_buf.dec_in_len);
+        app_mgr_sbc_fill_decode_input();
         //CLOGD("sbc data addr:0x%x, header:0x%x", sbc_mgr_env->sbc_pro_buf.dec_in_len, sbc_mgr_env->sbc_pro_buf.dec_in_buf[0]);
-        sbc_mgr_env->sbc_pro_buf.dec_in_len = AUD_SBC_DEC_IN_BUF_SIZE;
         //point to sbc_out_buf!!!
         sbc_mgr_env->sbc_pro_buf.dec_out_buf = aud_buf_data_in_ptr(&sbc_mgr_env->sbc_out_buf);
         //aud_buf_data_out(&sbc_mgr_env->sbc_pkt_dcsp.pkt_dscp, sizeof(aud_packet_info_t), &pkt_info);
@@ -314,7 +332,6 @@ uint16_t app_mgr_sbc_pcm_play(void)
         dac_cfg.play_cb = (dac_play_isr_cb)app_mgr_sbc_pcm_play_isr;
         app_dac_out_play(&dac_cfg);
         status = 0;
-        CLOGD("continu:%d",aud_buf_data_len(&sbc_mgr_env->sbc_out_buf));
     }
     else
     {
@@ -428,17 +445,36 @@ uint16_t app_mgr_sbc_req_cmp(aud_pro_cmp_t *cmp_info)
             AUD_STATE_SET(sbc_mgr_env->sbc_state, AUD_MGR_STATE_PROCESSED);
             if(status != 0)
             {
-                CLOGD("[sbc]dec cmp error, status:%d, consum:%d, out:%d", cmp_info->status, cmp_info->consume_len,cmp_info->out_len);
+                CLOGD("[sbc]decode reset,status:%d,consumed:%d", cmp_info->status,
+                      cmp_info->consume_len);
+                aud_buf_reset(&sbc_mgr_env->sbc_in_buf);
+                sbc_mgr_env->sbc_pkt_dcsp.frame_cnt = 0;
+                sbc_mgr_env->sbc_pro_buf.dec_in_len = 0;
             }
             else
             {
-                sbc_mgr_env->sbc_pkt_dcsp.frame_cnt -= consume_num;
+                if(consume_num > sbc_mgr_env->sbc_pkt_dcsp.frame_cnt)
+                {
+                    sbc_mgr_env->sbc_pkt_dcsp.frame_cnt = 0;
+                }
+                else
+                {
+                    sbc_mgr_env->sbc_pkt_dcsp.frame_cnt -= consume_num;
+                }
                 sbc_mgr_env->sbc_pro_buf.dec_out_len = cmp_info->out_len;
                 //aud_buf_data_in(&sbc_mgr_env->sbc_out_buf, sbc_mgr_env->sbc_pro_buf.dec_out_len, sbc_mgr_env->sbc_pro_buf.dec_out_buf);
                 aud_buf_data_async_in(&sbc_mgr_env->sbc_out_buf, sbc_mgr_env->sbc_pro_buf.dec_out_len);
-                sbc_mgr_env->sbc_pro_buf.dec_in_len -= cmp_info->consume_len;
-                ///move remain data to the begain of buf.
-                memcpy(sbc_mgr_env->sbc_pro_buf.dec_in_buf, sbc_mgr_env->sbc_pro_buf.dec_in_buf + cmp_info->consume_len, sbc_mgr_env->sbc_pro_buf.dec_in_len);
+                if(cmp_info->consume_len > sbc_mgr_env->sbc_pro_buf.dec_in_len)
+                {
+                    sbc_mgr_env->sbc_pro_buf.dec_in_len = 0;
+                }
+                else
+                {
+                    sbc_mgr_env->sbc_pro_buf.dec_in_len -= cmp_info->consume_len;
+                    memmove(sbc_mgr_env->sbc_pro_buf.dec_in_buf,
+                            sbc_mgr_env->sbc_pro_buf.dec_in_buf + cmp_info->consume_len,
+                            sbc_mgr_env->sbc_pro_buf.dec_in_len);
+                }
             }
             //CLOGD("[sbc]d len:%d,cnt:%d ",aud_buf_data_len(&sbc_mgr_env->sbc_in_buf), sbc_mgr_env->sbc_pkt_dcsp.frame_cnt);
             
@@ -497,7 +533,6 @@ uint16_t app_mgr_sbc_msg_handle(uint16_t aud_msg_id, uint16_t len, uint8_t *msg_
                 else
                 {
                     sbc_mgr_env->sbc_play_empty = 1;
-                    CLOGD("empty:%d", aud_buf_data_len(&sbc_mgr_env->sbc_out_buf));
                 }
 
 #if (AUD_SBC_SIMU_PCM_PLAY == 0)

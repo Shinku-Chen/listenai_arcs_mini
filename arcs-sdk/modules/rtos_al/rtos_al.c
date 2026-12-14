@@ -14,6 +14,7 @@
  * INCLUDE FILES
  ****************************************************************************************
  */
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <FreeRTOSConfig.h>
@@ -45,6 +46,19 @@ static enum rtos_task_id creating_task_id = UNDEF_TASK;
 // #define __MHEAP __attribute__ ((section("MHEAP")))
 // uint8_t ucHeap[ configTOTAL_HEAP_SIZE ] __MHEAP;
 // #endif
+#define RTOS_MALLOC_ALIGN_SIZE  32U
+
+static bool rtos_align_malloc_size(uint32_t size, uint32_t *aligned_size)
+{
+    if (size > UINT32_MAX - (RTOS_MALLOC_ALIGN_SIZE - 1U))
+    {
+        return false;
+    }
+
+    *aligned_size = (size + (RTOS_MALLOC_ALIGN_SIZE - 1U)) & ~(RTOS_MALLOC_ALIGN_SIZE - 1U);
+    return true;
+}
+
 static bool __os_started = false;
 
 rtos_stack_type wpa_task_stack_buf[1024];
@@ -108,16 +122,38 @@ void rtos_delay(uint32_t duration_ms)
     vTaskDelay(pdMS_TO_TICKS(duration_ms));
 }
 
+bool rtos_is_isr(void)
+{
+    return xPortIsInsideInterrupt();
+}
+
 void *rtos_malloc(uint32_t size)
 {
-    void *res = exram_malloc(32, size);
+    uint32_t aligned_size;
+    if (!rtos_align_malloc_size(size, &aligned_size))
+    {
+        return NULL;
+    }
+
+    void *res = exram_malloc(RTOS_MALLOC_ALIGN_SIZE, aligned_size);
 
     return res;
 }
 
 void *rtos_calloc(uint32_t nb_elt, uint32_t size)
 {
-    void *res = exram_calloc(32, nb_elt, size);
+    if (size != 0U && nb_elt > UINT32_MAX / size)
+    {
+        return NULL;
+    }
+
+    uint32_t aligned_size;
+    if (!rtos_align_malloc_size(nb_elt * size, &aligned_size))
+    {
+        return NULL;
+    }
+
+    void *res = exram_calloc(RTOS_MALLOC_ALIGN_SIZE, 1, aligned_size);
     assert(res != NULL);
 
     return res;
@@ -125,7 +161,13 @@ void *rtos_calloc(uint32_t nb_elt, uint32_t size)
 
 void *rtos_realloc(void *ptr, uint32_t new_size)
 {
-    return exram_realloc(ptr, new_size);
+    uint32_t aligned_size;
+    if (!rtos_align_malloc_size(new_size, &aligned_size))
+    {
+        return NULL;
+    }
+
+    return exram_realloc(ptr, aligned_size);
 }
 
 void rtos_free(void *ptr)
@@ -155,7 +197,13 @@ void rtos_free(void *ptr)
 
 void *rtos_aligned_malloc(uint32_t size, uint32_t alignment)
 {
-    void *res = exram_malloc(alignment, size);
+    uint32_t aligned_size;
+    if (!rtos_align_malloc_size(size, &aligned_size))
+    {
+        return NULL;
+    }
+
+    void *res = exram_malloc(alignment, aligned_size);
     assert(res != NULL);
 
     return res;

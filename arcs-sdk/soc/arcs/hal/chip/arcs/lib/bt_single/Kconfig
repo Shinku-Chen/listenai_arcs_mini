@@ -1,0 +1,11 @@
+config BT_CLASSIC_ONLY_LIB
+    bool "Use Bluetooth Classic-only libraries"
+    depends on BT_DUAL && LISA_BLUETOOTH_CLASSIC
+    default n
+    help
+        Link Bluetooth libraries without BLE advertising, scanning,
+        initiating and periodic synchronization paths. Enable this only for
+        products that never use Bluetooth LE.
+
+        Only the ilp32 soft-float ABI is provided. CONFIG_FPU is unsupported
+        and causes a build error.

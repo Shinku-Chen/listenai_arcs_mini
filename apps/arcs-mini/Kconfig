@@ -2,11 +2,26 @@ osource "$ARCS_BASE/Kconfig"
 
 menu "Voice Application"
 
+config APP_PLAYER_NETWORK
+    bool "Enable network audio playback"
+    default y
+    help
+      Enable HTTP/HTTPS audio playback used by streaming TTS and music.
+
 rsource "../../modules/Kconfig"
 rsource "../../src/Kconfig"
 orsource "../../apps-ui/Kconfig"
 
 rsource "miniapp/Kconfig"
+
+config CLOUD_DEBUG_PROXY
+    bool "Enable local cloud streaming debug proxy"
+    default n
+    help
+      Read user.cloud_proxy (computer IPv4/hostname:port) at cloud init.
+      Route authentication and WebSocket through tools/stream_proxy. The
+      proxy rewrites TTS/subtitle URLs and controls their delivery speed.
+      An absent KV keeps the normal cloud configuration. Reboot after edits.
 
 config CAMERA_PREVIEW_NATIVE_SIZE
     bool

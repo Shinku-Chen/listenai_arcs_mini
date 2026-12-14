@@ -22,12 +22,24 @@
  * DEFINES
  ****************************************************************************************
  */
+
+/* xo cap temperature compensation: +1 per XO_TEMP_STEP from XO_TEMP_BASE,
+ * clamped to XO_CAP_ADJ_MAX. Mapping (die temp -> cap adj):
+ *   [ 90,  95): +1   [ 95, 100): +2   [100, 105): +3   [105, 110): +4
+ *   [110, 115): +5   [115, 120): +6   [120, 125): +7   [125, 130): +8
+ *   [130, +oo): +9     ( < 90: +0 )
+ */
+#define XO_TEMP_BASE      90
+#define XO_TEMP_STEP      5
+#define XO_CAP_ADJ_MAX    9
+#if 0
 #define XO_LOW_TEMP  0
 #define XO_HIGH_TEMP 1
 #define XO_HYSTERSIS_THRESHOLD 95
 #define XO_HYSTERSIS_DELTA 3
 #define XO_HIGH_THR (XO_HYSTERSIS_THRESHOLD + XO_HYSTERSIS_DELTA)
 #define XO_LOW_THR (XO_HYSTERSIS_THRESHOLD - XO_HYSTERSIS_DELTA)
+#endif
 
 
 float tcal = 25.8+0.5; // room_temp + heat_res (25.00 Deg/W) * chip_power (0.05W)
@@ -45,7 +57,13 @@ uint32_t pa_bias_ref = 0;
  ****************************************************************************************
  */
 static uint32_t hysteresis_threshold = TEMP_THRESHOLD;
+
+static bool     dpd_from_nv = false;             /* 当前生效 DPD 是否来自 NV 预设 */
+
+static int8_t last_xo_cap_adj = 0;
+#if 0
 uint8_t last_xo_cali_status = XO_LOW_TEMP;
+#endif
  #if 0
 static float GPADC_read_temp_voltage(int count)
 {
@@ -199,6 +217,28 @@ int32_t ls_calc_temp(float vptat)
 
 void ls_adj_xo(int32_t temp)
 {
+    int8_t cur_adj = 0;
+
+    /* xo cap adjustment: +1 per XO_TEMP_STEP from XO_TEMP_BASE, clamp to XO_CAP_ADJ_MAX */
+    if (temp >= XO_TEMP_BASE) {
+        cur_adj = (int8_t)((temp - XO_TEMP_BASE) / XO_TEMP_STEP + 1);
+        if (cur_adj > XO_CAP_ADJ_MAX) {
+            cur_adj = XO_CAP_ADJ_MAX;
+        }
+    }
+
+    /* apply only the delta when the adjustment level changes */
+    if (cur_adj != last_xo_cap_adj) {
+        int8_t xo_cap = IP_AON_CTRL->REG_AON_FRC_CTRL0.bit.XO24M_CAP_FRC_REG;
+        int8_t delta = cur_adj - last_xo_cap_adj;
+
+        IP_AON_CTRL->REG_AON_FRC_CTRL0.bit.XO24M_CAP_FRC_REG = xo_cap + delta;
+        last_xo_cap_adj = cur_adj;
+
+        CLOGI("Update xo_cap:%d (adj:%d) for temp:%d\n",
+              IP_AON_CTRL->REG_AON_FRC_CTRL0.bit.XO24M_CAP_FRC_REG, cur_adj, temp);
+    }
+#if 0
     if (temp >= XO_HIGH_THR && last_xo_cali_status == XO_LOW_TEMP) {
         int8_t xo_cap = IP_AON_CTRL->REG_AON_FRC_CTRL0.bit.XO24M_CAP_FRC_REG;
         IP_AON_CTRL->REG_AON_FRC_CTRL0.bit.XO24M_CAP_FRC_REG = xo_cap + 3;
@@ -211,6 +251,7 @@ void ls_adj_xo(int32_t temp)
         last_xo_cali_status = XO_LOW_TEMP;
         CLOGI("Update xo_cap:%d since low temp:%d\n", IP_AON_CTRL->REG_AON_FRC_CTRL0.bit.XO24M_CAP_FRC_REG, temp);
     }
+#endif
 }
 
 #if RF_BOARD_VER == 2 //Taoyun
@@ -291,9 +332,11 @@ bool ls_temp_rf_por_config(int32_t temp, bool realtime)
             need_cali = rf_por_temp_config(temp);
             #endif
             last_temp = temp;
-            if (hysteresis_threshold >= 30)
-                need_cali = true;
         }
+
+        //dpd load from nv (normal temp 25 degree)
+        if (dpd_from_nv && abs(temp - TEMP_NORMAL) >= 30)
+            need_cali = true;
     }
 
     #if RF_BOARD_VER != 2
@@ -301,6 +344,16 @@ bool ls_temp_rf_por_config(int32_t temp, bool realtime)
     #endif
 
     return need_cali;
+}
+
+bool ls_dpd_cali_from_nv(void)
+{
+    return dpd_from_nv;
+}
+
+void ls_dpd_mark_nv(bool val)
+{
+    dpd_from_nv = val;
 }
 
 int8_t ls_get_wifi_mac(uint8_t mac_addr[6])

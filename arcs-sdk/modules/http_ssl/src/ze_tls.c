@@ -1,9 +1,17 @@
 #include <stdlib.h>
 #include <string.h>
+#include <stdbool.h>
 #include "ze_tls.h"
 #include <mbedtls/platform.h>
 #include "log_print.h"
 #include "rtos_al.h"
+
+#ifndef MBEDTLS_CONNECT_TIMEOUT_MS
+#define MBEDTLS_CONNECT_TIMEOUT_MS 3000U
+#endif
+#ifndef MBEDTLS_HANDSHAKE_TIMEOUT_MS
+#define MBEDTLS_HANDSHAKE_TIMEOUT_MS 3000U
+#endif
 
 // #define MBEDTLS_API_DEBUG
 
@@ -274,7 +282,10 @@ int mbedtls_config_context(mbedtls_context *context, void *param, int verify)
 	return 0;
 }
 
-#if defined(MBEDTLS_SSL_CLI_C)
+static bool mbedtls_cancel_requested(const volatile int *cancelled)
+{
+	return cancelled && __atomic_load_n(cancelled, __ATOMIC_ACQUIRE) != 0;
+}
 
 static int mbedtls_set_socket_nonblock(mbedtls_net_context *ctx, int nonblock)
 {
@@ -287,7 +298,10 @@ static int mbedtls_set_socket_nonblock(mbedtls_net_context *ctx, int nonblock)
 	return ioctlsocket(ctx->fd, FIONBIO, &mode);
 }
 
-static int mbedtls_wait_socket_connected(mbedtls_net_context *ctx, uint32_t timeout_ms)
+#if defined(MBEDTLS_SSL_CLI_C)
+
+static int mbedtls_wait_socket_connected(mbedtls_net_context *ctx, uint32_t timeout_ms,
+		const volatile int *cancelled)
 {
 	uint32_t waited_ms = 0;
 	const uint32_t poll_interval_ms = 10;
@@ -299,6 +313,9 @@ static int mbedtls_wait_socket_connected(mbedtls_net_context *ctx, uint32_t time
 	}
 
 	while (waited_ms <= timeout_ms) {
+		if (mbedtls_cancel_requested(cancelled)) {
+			return -1;
+		}
 		so_error = 0;
 		optlen = sizeof(so_error);
 		if (getsockopt(ctx->fd, SOL_SOCKET, SO_ERROR, &so_error, &optlen) == 0) {
@@ -344,8 +361,9 @@ static int mbedtls_wait_socket_connected(mbedtls_net_context *ctx, uint32_t time
   * @param hostname: pointer to server's name.
   * @retval 0 if success or -1 otherwise.
   */
-int mbedtls_connect(mbedtls_context *context, mbedtls_sock *fd, struct sockaddr *name,
-                           int namelen, char *hostname)
+int mbedtls_connect_cancelable(mbedtls_context *context, mbedtls_sock *fd,
+						   struct sockaddr *name, int namelen, char *hostname,
+						   const volatile int *cancelled, uint32_t timeout_ms)
 {
 	int ret = 0;
 	mbedtls_dbg(inf, "Connect start..\n");
@@ -373,7 +391,7 @@ int mbedtls_connect(mbedtls_context *context, mbedtls_sock *fd, struct sockaddr 
 	ret = connect(net_fd->fd, ServerAddress, namelen);
 	if (ret != 0) {
 		if (errno == EINPROGRESS || errno == EWOULDBLOCK || errno == EALREADY) {
-			ret = mbedtls_wait_socket_connected(net_fd, MBEDTLS_CONNECT_TIMEOUT_MS);
+			ret = mbedtls_wait_socket_connected(net_fd, timeout_ms, cancelled);
 		} else if (errno == EISCONN) {
 			ret = 0;
 		} else {
@@ -383,6 +401,13 @@ int mbedtls_connect(mbedtls_context *context, mbedtls_sock *fd, struct sockaddr 
 	}
 
 	return ret;
+}
+
+int mbedtls_connect(mbedtls_context *context, mbedtls_sock *fd, struct sockaddr *name,
+						   int namelen, char *hostname)
+{
+	return mbedtls_connect_cancelable(context, fd, name, namelen, hostname,
+									NULL, MBEDTLS_CONNECT_TIMEOUT_MS);
 }
 #endif
 
@@ -473,23 +498,46 @@ void mbedtls_deinit_context(mbedtls_context *context)
   * @retval 0 if a new connection has been established or -1
   *         otherwise
   */
-int mbedtls_handshake(mbedtls_context *context, mbedtls_sock* fd)
+static int mbedtls_handshake_run(mbedtls_context *context, mbedtls_sock* fd,
+		const volatile int *cancelled, uint32_t timeout_ms, bool nonblocking)
 {
 	int ret = 0;
+	uint32_t start_ms = rtos_get_time();
 	mbedtls_net_context *net_fd = fd;
 	mbedtls_context *pContext = (mbedtls_context *)context;
 	if (!pContext || !net_fd) {
 		mbedtls_dbg(err, "handshake invalid arg..\n");
 		return -1;
 	}
-	mbedtls_ssl_set_bio(&(pContext->ssl), net_fd, mbedtls_net_send, mbedtls_net_recv, mbedtls_net_recv_timeout);
+	/* 可取消路径使用非阻塞 I/O；普通握手恢复阻塞模式，兼容旧接口。 */
+	if (mbedtls_set_socket_nonblock(net_fd, nonblocking ? 1 : 0) != 0) {
+		mbedtls_dbg(err, "tls handshake %d set socket mode failed\n", net_fd->fd);
+		return -1;
+	}
+	mbedtls_ssl_set_bio(&(pContext->ssl), net_fd, mbedtls_net_send, mbedtls_net_recv,
+			nonblocking ? NULL : mbedtls_net_recv_timeout);
 
 	while ((ret = mbedtls_ssl_handshake(&(pContext->ssl))) != 0) {
+		if (nonblocking && mbedtls_cancel_requested(cancelled)) {
+			return -1;
+		}
 		if( ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE ) {
 			mbedtls_dbg(err, "mbedtls_ssl_handshake failed.(%s0x%04x)\n", ret > 0 ? "":"-", ret > 0 ? ret:-ret);
 			goto exit;
 		}
-		rtos_delay(10);
+		if (nonblocking && timeout_ms != 0U && rtos_time_past(start_ms, timeout_ms)) {
+			goto exit;
+		}
+			rtos_delay(10);
+	}
+	if (nonblocking) {
+		/* 握手完成后恢复阻塞接收和超时回调，避免应用层永久 WANT_READ。 */
+		if (mbedtls_set_socket_nonblock(net_fd, 0) != 0) {
+			mbedtls_dbg(err, "tls handshake %d restore socket mode failed\n", net_fd->fd);
+			return -1;
+		}
+		mbedtls_ssl_set_bio(&(pContext->ssl), net_fd, mbedtls_net_send,
+			mbedtls_net_recv, mbedtls_net_recv_timeout);
 	}
 
 	/* In real life, we probably want to bail out when ret != 0 */
@@ -520,6 +568,17 @@ int mbedtls_handshake(mbedtls_context *context, mbedtls_sock* fd)
 	}
 exit:
 	return ret;
+}
+
+int mbedtls_handshake_cancelable(mbedtls_context *context, mbedtls_sock* fd,
+		const volatile int *cancelled, uint32_t timeout_ms)
+{
+	return mbedtls_handshake_run(context, fd, cancelled, timeout_ms, true);
+}
+
+int mbedtls_handshake(mbedtls_context *context, mbedtls_sock* fd)
+{
+	return mbedtls_handshake_run(context, fd, NULL, 0U, false);
 }
 
 /**
@@ -575,7 +634,6 @@ int mbedtls_recv(mbedtls_context *context, char *buf, int len)
 {
 	int ret = 0;
 	mbedtls_context *pContext = (mbedtls_context *)context;
-	memset(buf, 0, len);
 
 	mbedtls_dbg(inf,"recv.\n");
 

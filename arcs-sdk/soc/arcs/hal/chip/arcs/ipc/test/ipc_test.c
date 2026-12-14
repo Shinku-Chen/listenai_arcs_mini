@@ -41,7 +41,7 @@ static void ipc_test_record_fail(void)
     __AMOADD_W(&test_fail, 1);
 }
 
-#ifdef CFG_AMP_IPC_MASTER
+#ifdef CFG_AMP_IPC_WIFI_MAC
 extern mrpc_msg_handler_t mrpc_msg_s2m_test_handlers[];
 extern ls_err_t m2s_echo_req(struct ipc_ep * mrpc_ep, struct cfg_ipc_echo * echo_req, struct cfg_ipc_echo_resp * echo_resp);
 ls_err_t m2s_start_slave_test(struct ipc_ep * mrpc_ep, struct ipc_test_param * conf);
@@ -96,7 +96,7 @@ static RTOS_TASK_FCT(mrpc_test_task)
             req->data[j] = id + j;
         }
 #endif
-#ifdef CFG_AMP_IPC_MASTER
+#ifdef CFG_AMP_IPC_WIFI_MAC
         if (!m2s_echo_req(conf->ep, req, reply))
 #else
         if (!s2m_echo_req(conf->ep, req, reply))
@@ -214,7 +214,7 @@ void ipc_test_stop(void)
     test_stop = true;
 }
 
-#ifdef CFG_AMP_IPC_MASTER
+#ifdef CFG_AMP_IPC_WIFI_MAC
 ls_err_t s2m_echo_req(struct ipc_ep *mrpc_ep, struct cfg_ipc_echo *req, struct cfg_ipc_echo_resp *resp)
 {
     int32_t i;
@@ -288,7 +288,7 @@ void ipc_test_case_init(struct mrpc_server_env *mrpc_server)
 {
     struct mrpc_server_env *test_server;
 
-#ifdef CFG_AMP_IPC_MASTER
+#ifdef CFG_AMP_IPC_WIFI_MAC
     test_server = mrpc_server_init(IPC_CHAN_MASTER_MSG, IPC_EP_MRPC_SRV_TEST);
     mrpc_service_register(test_server, MRPC_SERVICE_TYPE_S2M_TEST, mrpc_msg_s2m_test_handlers, MRPC_MSG_ID_S2M_TEST_MAX);
     mrpc_test_ep = mrpc_client_ep_init(IPC_CHAN_MASTER_MSG, IPC_CHAN_SLAVE_MSG, IPC_EP_MRPC_CLT_TEST, IPC_EP_MRPC_SRV_TEST);

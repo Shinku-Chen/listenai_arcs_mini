@@ -128,6 +128,25 @@ enum bt_hfp_status_req_type
     BT_HFP_STATUS_IND,
 };
 
+/// HFP command group reported by cb_hfp_command_cmp
+enum bt_hfp_command_type
+{
+    BT_HFP_CMD_SERVICE = 0,
+    BT_HFP_CMD_CONNECT = 1,
+    BT_HFP_CMD_RAW_DATA = 2,
+    BT_HFP_CMD_STATUS = 3,
+    BT_HFP_CMD_CALL = 4,
+    BT_HFP_CMD_PHONEBOOK = 5,
+};
+
+/// HFP connection indication type
+enum bt_hfp_connection_ind_type
+{
+    BT_HFP_CONNECTION_REQUEST,
+    BT_HFP_CONNECTION_CONNECTED,
+    BT_HFP_CONNECTION_RELEASED,
+};
+
 enum bt_call_type
 {
     /// Call Request
@@ -346,6 +365,37 @@ typedef struct bt_hfp_cb
      */
     void (*cb_hfp_call_ind)(uint8_t conidx, uint8_t req_type, uint8_t call_type, uint8_t call_idx);
 
+    /**
+     ****************************************************************************************
+     * @brief Incoming request and established/released connection indication.
+     ****************************************************************************************
+     */
+    void (*cb_hfp_connection_ind)(uint8_t conidx, uint8_t event, uint8_t peer_role, uint16_t status);
+
+    /**
+     ****************************************************************************************
+     * @brief Raw AT data indication. Data is valid only during this callback.
+     ****************************************************************************************
+     */
+    void (*cb_hfp_raw_data_ind)(uint8_t conidx, uint16_t len, uint8_t *data);
+
+    /**
+     ****************************************************************************************
+     * @brief Phonebook, number, operator, or voice text indication.
+     * Data is valid only during this callback.
+     ****************************************************************************************
+     */
+    void (*cb_hfp_phb_ind)(uint8_t conidx, uint8_t type, uint16_t index,
+                           uint8_t len, uint8_t *data);
+
+    /**
+     ****************************************************************************************
+     * @brief Completion for HFP commands without a dedicated completion callback.
+     ****************************************************************************************
+     */
+    void (*cb_hfp_command_cmp)(uint8_t conidx, uint8_t command, uint8_t req_type,
+                               uint16_t status);
+
 }bt_hfp_cb_t;
 
 /*
@@ -371,6 +421,15 @@ void app_hfp_call_incomming(uint8_t conidx, uint8_t call_idx);
 void app_hfp_call_start(uint8_t conidx, uint8_t call_idx);
 
 /**
+ * Answer or reject an incoming Hands-Free call.
+ *
+ * @param conidx Connection index.
+ * @param call_idx Call index.
+ * @param accept 1 to answer, 0 to reject.
+ */
+void app_hfp_call_accept(uint8_t conidx, uint8_t call_idx, uint8_t accept);
+
+/**
  * hfp call end
  *
  * @param conidx, call_idx.
@@ -391,7 +450,9 @@ void app_hfp_set_bvra(uint8_t conidx, uint8_t vr);
 /**
  * app hfp send dtmf
  *
- * @param conidx, vr(@see enum bt_call_type)
+ * Call from the BT task. Only the HF role sends AT+VTS to the AG.
+ * @param conidx Connection index.
+ * @param code Digit 0..9, BT_HF_DTMF_STAR (*) or BT_HF_DTMF_SHARP (#), not ASCII.
  *
  * @return None.
  */
@@ -441,6 +502,15 @@ void app_hfp_set_chld(uint8_t conidx, uint8_t chld_param);
  * @return None.
  */
 void app_hfp_set_nrec(uint8_t conidx, uint8_t val);
+
+/**
+ * app hfp set speaker gain
+ *
+ * @param conidx, gain (0-15)
+ *
+ * @return None.
+ */
+void app_hfp_set_speaker_gain(uint8_t conidx, uint8_t gain);
 
 
 /**
@@ -508,6 +578,29 @@ int app_hfp_send_aud_to_peer(uint8_t conidx, uint16_t len, uint8_t *data);
  */
 
 void app_hfp_connect(uint8_t conidx, uint8_t role);
+
+/**
+ * Disconnect an HFP service-level connection.
+ * Completion is reported by cb_hfp_discon_cmp.
+ */
+void app_hfp_disconnect(uint8_t conidx);
+
+/**
+ * Send raw AT data. The stack adds the role-specific AT prefix and line ending
+ * when they are not already present.
+ */
+void app_hfp_send_raw_data(uint8_t conidx, uint16_t data_len, uint8_t *data);
+
+/**
+ * Query an HFP status value. Result is reported by cb_hfp_status_ind.
+ */
+void app_hfp_get_status(uint8_t conidx, uint8_t status_type);
+
+/** Set a status in the BT task. status_type is enum bt_hfp_status_type;
+ * supported values depend on the local HF/AG role and peer features.
+ * cb_hfp_command_cmp reports the local request result, not necessarily
+ * the peer's final AT response. */
+void app_hfp_set_status(uint8_t conidx, uint8_t status_type, uint16_t status_val);
 
 
 #endif

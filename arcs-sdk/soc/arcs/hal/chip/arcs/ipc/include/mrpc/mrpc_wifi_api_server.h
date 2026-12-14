@@ -70,6 +70,7 @@ typedef enum
     MRPC_MSG_ID_WIFI_GET_PMK,
     MRPC_MSG_ID_WIFI_SET_PMK,
     MRPC_MSG_ID_WIFI_CALC_PMK,
+    MRPC_MSG_ID_NV_SELFCALI_NV_ADDR_GET,
     MRPC_MSG_ID_WIFI_MAX
 } ipc_msg_id_wifi_t;
 

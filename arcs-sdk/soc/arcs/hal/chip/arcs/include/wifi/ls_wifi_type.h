@@ -296,8 +296,18 @@ typedef enum
     EVENT_WIFI_STA_CONNECT_FAIL,
     EVENT_WIFI_STA_DHCP_FAIL,
 
+    /* Synchronous notice before the first L2 packet after a Wi-Fi light-sleep wakeup. */
+    EVENT_WIFI_WAKEUP_RX_DATA,
+
     EVENT_WIFI_MAX = 63,
 } wifi_event_id_e;
+
+/* EVENT_WIFI_WAKEUP_RX_DATA handlers must be short and must not wait for RX data. */
+typedef struct
+{
+    uint16_t frame_len;
+    uint16_t ethertype;
+} event_wifi_wakeup_rx_data_param_t;
 
 // parameters for EVENT_WIFI_AP_STA_ADD report
 typedef struct
@@ -842,12 +852,20 @@ typedef const struct wifi_ops {
     uint8_t max_scan_num;
     int8_t (* get_mac)(uint8_t *mac_addr);
     int (* get_temp)(float *vout);
+    /// Enable cross-thread concurrency protection for state-transition WiFi APIs
+    /// (connect/disconnect/scan_start/ap_start/ap_stop/on/off/...). When set, a global
+    /// op_lock serializes these APIs; when 0 (default), behavior is unchanged (no lock).
+    uint8_t api_concurrency_safe;
 } _wifi_ops, *pwifi_ops;
 
-#define WIFI_PS_LOCK_BIT_APP           0x00000001
-#define WIFI_PS_LOCK_BIT_FHOST_CNTRL   0x00000002
-#define WIFI_PS_LOCK_BIT_FHOST_RX      0x00000004
-#define WIFI_PS_LOCK_BIT_LWIP          0x00000008
+typedef enum {
+    WIFI_PS_LOCK_REASON_APP = 0,
+    WIFI_PS_LOCK_REASON_FHOST_CNTRL,
+    WIFI_PS_LOCK_REASON_FHOST_RX,
+    WIFI_PS_LOCK_REASON_LWIP,
+    WIFI_PS_LOCK_REASON_NET,
+    WIFI_PS_LOCK_REASON_COUNT
+} wifi_ps_lock_reason_e;
 
 typedef enum {
     WIFI_PS_MODE_OFF,        /**< WiFi power save disabled */
@@ -872,6 +890,8 @@ typedef struct wifi_ps_state
 
 enum wifi_task_type {
     WIFI_TASK_WPA = 0,
+    WIFI_TASK_WIFI,
+    WIFI_TASK_RX,
 
     WIFI_TASK_MAX
 };

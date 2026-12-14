@@ -8,11 +8,20 @@ extern const size_t mbedtls_test_cas_pem_len;
 #define HTTPC_CUSTOM_CAS_PEM          mbedtls_test_cas_pem
 #define HTTPC_CUSTOM_CAS_PEM_LEN      mbedtls_test_cas_pem_len
 
+#ifndef MBEDTLS_CONNECT_TIMEOUT_MS
+#define MBEDTLS_CONNECT_TIMEOUT_MS 3000U
+#endif
+#ifndef MBEDTLS_HANDSHAKE_TIMEOUT_MS
+#define MBEDTLS_HANDSHAKE_TIMEOUT_MS 3000U
+#endif
+
 // static security_client client_param;
 // mbedtls_context *g_pContext = NULL;
 // mbedtls_sock g_httpc_net_fd = {.fd = -1};
 
-int ze_transport_ssl_connect(ze_transport_ssl_t *handle, int s, const struct sockaddr *name, int namelen, char *hostname)
+int ze_transport_ssl_connect_cancelable(ze_transport_ssl_t *handle, int s,
+		const struct sockaddr *name, int namelen, char *hostname,
+		const volatile int *cancelled, uint32_t timeout_ms)
 {
 	int ret = 0;
 	// HC_DBG(("Https:connect.."));
@@ -40,7 +49,8 @@ int ze_transport_ssl_connect(ze_transport_ssl_t *handle, int s, const struct soc
 		return -1;
 	}
 
-	if ((ret = mbedtls_connect(pContext, (mbedtls_sock *)&net_fd, ServerAddress, namelen, hostname)) != 0) {
+	if ((ret = mbedtls_connect_cancelable(pContext, (mbedtls_sock *)&net_fd,
+			ServerAddress, namelen, hostname, cancelled, timeout_ms)) != 0) {
 		// HC_ERR(("https: connect failed.."));
 		mbedtls_deinit_context(handle->m_context);
 		handle->m_context = NULL;
@@ -51,6 +61,13 @@ int ze_transport_ssl_connect(ze_transport_ssl_t *handle, int s, const struct soc
 	return ret;
 }
 
+int ze_transport_ssl_connect(ze_transport_ssl_t *handle, int s,
+		const struct sockaddr *name, int namelen, char *hostname)
+{
+	return ze_transport_ssl_connect_cancelable(handle, s, name, namelen, hostname,
+			NULL, MBEDTLS_CONNECT_TIMEOUT_MS);
+}
+
 void ze_transport_ssl_set_recvtimeout(ze_transport_ssl_t *handle, int timeout_ms)
 {
 	if (handle->m_context && timeout_ms > 0) {
@@ -58,14 +75,26 @@ void ze_transport_ssl_set_recvtimeout(ze_transport_ssl_t *handle, int timeout_ms
 	}
 }
 
-int ze_transport_ssl_negotiate(ze_transport_ssl_t *handle, int s, char *hostname)
+int ze_transport_ssl_negotiate_cancelable(ze_transport_ssl_t *handle, int s,
+		char *hostname, const volatile int *cancelled, uint32_t timeout_ms)
 {
 	int ret = 0;
 	handle->m_httpc_net_fd.fd = s;
 	// HC_DBG(("Https:negotiate.."));
-	if ((ret = mbedtls_handshake(handle->m_context, &(handle->m_httpc_net_fd))) != 0)
+	if ((ret = mbedtls_handshake_cancelable(handle->m_context,
+			&(handle->m_httpc_net_fd), cancelled, timeout_ms)) != 0)
 		return -1;
 	// HC_DBG(("Https:negotiate ok.."));
+	return 0;
+}
+
+int ze_transport_ssl_negotiate(ze_transport_ssl_t *handle, int s, char *hostname)
+{
+	int ret = 0;
+	handle->m_httpc_net_fd.fd = s;
+	if ((ret = mbedtls_handshake(handle->m_context,
+			&(handle->m_httpc_net_fd))) != 0)
+		return -1;
 	return 0;
 }
 

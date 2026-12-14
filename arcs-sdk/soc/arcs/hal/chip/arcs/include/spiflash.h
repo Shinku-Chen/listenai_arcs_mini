@@ -110,7 +110,7 @@ typedef enum {
 #define SPIROM_OP_WRSR3        0x11     /*-- write status register3 --*/
 #define SPIROM_OP_SBLK         0x36      /*-- single block lock --*/
 #define SPIROM_OP_SBULK        0x39     /*-- single block unlock --*/
-#define SPIROM_OP_RDBLOCK      0x3C
+#define SPIROM_OP_RDBLOCK      0x3D
 #define SPIROM_OP_RDSCUR       0x2B
 #define SPIROM_OP_WPSEL        0x68
 #define SPIROM_OP_GBLK         0x7E
@@ -483,6 +483,25 @@ int flash_id(FLASH_DEV *dev, uint32_t *id_manufacturer, uint32_t *id_device);
  * @return 0 on success, negative error code on failure
  */
 int flash_read_jedec_id(FLASH_DEV *dev, uint32_t *jedec_id);
+
+/** Largest single RDSFDP transfer flash_read_sfdp() will stage. */
+#define FLASH_SFDP_READ_MAX 64U
+
+/**
+ * @brief Read from the SFDP address space with RDSFDP (0x5A)
+ *
+ * Reads @p len bytes starting at SFDP address @p addr. Besides the JESD216
+ * parameter tables, vendors place per-die data in this space -- Eon parts keep
+ * their 96-bit Unique ID at 0x0001E0, for instance -- so the address and length
+ * are left to the caller; consult the part's datasheet.
+ *
+ * @param dev  Pointer to the FLASH_DEV structure
+ * @param addr SFDP byte address (24-bit)
+ * @param data Destination buffer, any alignment
+ * @param len  Bytes to read, 1..FLASH_SFDP_READ_MAX
+ * @return 0 on success, negative error code on failure
+ */
+int flash_read_sfdp(FLASH_DEV *dev, uint32_t addr, void *data, size_t len);
 #ifdef CONFIG_DUAL_FLASH
 int flash_read_jedec_id_by_idx(FLASH_DEV *dev, uint32_t *jedec_id, uint8_t idx);
 #endif

@@ -15,6 +15,8 @@
  */
 
 
+#include <stddef.h>
+
 #include "log_print.h"
 #include "systick.h"
 #include "arcs_ap.h"
@@ -34,7 +36,7 @@ static void newriu_rx_overload_prot_en(int rssi)
 
 void newriu_init(void)
 {
-    newriu_rx_overload_prot_en(-17);  // real signal strength = -17 +8.5+8 = -0.5dbm
+    // newriu_rx_overload_prot_en(-17);  // real signal strength = -17 +8.5+8 = -0.5dbm
     IP_NEW_DFE->REG_AGC_STAG_CFG6.bit.REG_ABORT_PINTH = 0xab;
     IP_WIFI_CTRL->REG_WIFI_CTRL_AGC_CLK_SEL.bit.CFG_ERSU_LLR_COMBINE = 1;
     IP_WIFI_CTRL->REG_WIFI_CTRL_RXFD_CTRL_0.bit.CFGMUMIMOCHEICEN = 1;
@@ -116,10 +118,11 @@ void newriu_init(void)
 }
 
 #if defined(WCN_TYPE_WF) && defined(WCN_TYPE_BT)
-extern void coex_wifi_ops_register(void *w2b_evt_hdl, unsigned int *btflags, int (*bt_register)(void *, unsigned int *));
+extern void coex_wifi_ops_register(void *w2b_evt_hdl, unsigned int *btflags, unsigned int *blestatus, int (*bt_register)(void *, unsigned int *));
 extern unsigned int *coex_get_btflags_ptr(void);
-extern int coex_wifi2bt_event_handler(uint8_t op_idx, uint8_t level, int time_offset_us, int dur_us, void *args);
-extern int coex_bt_register(void *b2w_evt_hdl, unsigned int *wififlags);
+extern unsigned int *coex_get_blestatus_ptr(void);
+int coex_bluetooth_register(void *b2w_evt_hdl, unsigned int *wififlags);
+int coex_wifi2bluetooth_event_handler(uint32_t op_idx, uint32_t sub_type, int time_offset_us, int dur_us, void *args);
 #endif
 
 #if defined(WCN_TYPE_WF)
@@ -133,9 +136,16 @@ static void wf_init_and_register(void)
     #if defined(WCN_TYPE_WF)
     wifi_rf_register_cb(&rf_ops);
 
-    #if defined(WCN_TYPE_WF) && defined(WCN_TYPE_BT) && defined(WCN_TYPE_BT_DUAL)
-    coex_wifi_ops_register(coex_wifi2bt_event_handler, coex_get_btflags_ptr(), coex_bt_register);
+    #if defined(WCN_TYPE_WF) && defined(WCN_TYPE_BT)
+    #if !defined(MFG_RAM_TEST)
+    unsigned int *blestatus = NULL;
+    #if defined(CONFIG_BLE)
+    blestatus = coex_get_blestatus_ptr();
     #endif
+    coex_wifi_ops_register(coex_wifi2bluetooth_event_handler, coex_get_btflags_ptr(), blestatus, coex_bluetooth_register);
+    #endif
+    #endif
+
     #if !defined(WIFI_RAM_ATE)
     wifi_ps_hw_init();
     #endif
@@ -213,6 +223,11 @@ void wf_soc_init(void)
     //IP_NEW_DFE->REG_TPC_CTRL_COMMON.bit.CFG_TPC_ADDR_OFFSET = -1;
     IP_AON_CTRL->REG_AON_FRC_CTRL0.bit.XO24M_CAP_FRC = 1;
     //IP_AON_CTRL->REG_AON_FRC_CTRL0.bit.XO24M_CAP_FRC_REG = 5;
+
+
+    // Following suggested by mingwei to optimize 11g 54M rx sensitivity
+    IP_NEW_DFE->REG_NEW_DFE_HPF1_PART1.bit.REG_ALPHA_3ST = 15;
+
 #endif
 
 #if defined(WCN_TYPE_WF)

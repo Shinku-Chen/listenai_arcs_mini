@@ -57,6 +57,20 @@
 #include "lwip/stats.h"
 #include "lwip/prot/iana.h"
 
+#if LWIP_NETDEV_UPLINK_ROUTE
+#include "lwip/priv/ip4_uplink_route.h"
+
+static struct netif *
+ip4_uplink_route_result(struct netif *netif)
+{
+  if (netif == NULL) {
+    IP_STATS_INC(ip.rterr);
+    MIB2_STATS_INC(mib2.ipoutnoroutes);
+  }
+  return netif;
+}
+#endif
+
 #include <string.h>
 
 #ifdef LWIP_HOOK_FILENAME
@@ -120,14 +134,20 @@ ip4_set_default_multicast_netif(struct netif *default_multicast_netif)
 }
 #endif /* LWIP_MULTICAST_TX_OPTIONS */
 
-#ifdef LWIP_HOOK_IP4_ROUTE_SRC
-/**
- * Source based IPv4 routing must be fully implemented in
- * LWIP_HOOK_IP4_ROUTE_SRC(). This function only provides the parameters.
- */
+#if LWIP_IPV4_SRC_ROUTING
+/** Source-aware uplink policy and optional application routing hook. */
 struct netif *
 ip4_route_src(const ip4_addr_t *src, const ip4_addr_t *dest)
 {
+#if LWIP_NETDEV_UPLINK_ROUTE
+  struct netif *uplink;
+
+  LWIP_ASSERT_CORE_LOCKED();
+  if (ip4_uplink_route(src, dest, &uplink)) {
+    return ip4_uplink_route_result(uplink);
+  }
+#endif
+#ifdef LWIP_HOOK_IP4_ROUTE_SRC
   if (src != NULL) {
     /* when src==NULL, the hook is called from ip4_route(dest) */
     struct netif *netif = LWIP_HOOK_IP4_ROUTE_SRC(src, dest);
@@ -135,9 +155,10 @@ ip4_route_src(const ip4_addr_t *src, const ip4_addr_t *dest)
       return netif;
     }
   }
+#endif
   return ip4_route(dest);
 }
-#endif /* LWIP_HOOK_IP4_ROUTE_SRC */
+#endif /* LWIP_IPV4_SRC_ROUTING */
 
 /**
  * Finds the appropriate network interface for a given IP address. It
@@ -151,6 +172,14 @@ ip4_route_src(const ip4_addr_t *src, const ip4_addr_t *dest)
 LWIP_FUNC_ATTR struct netif *
 ip4_route(const ip4_addr_t *dest)
 {
+#if LWIP_NETDEV_UPLINK_ROUTE
+  struct netif *uplink;
+
+  LWIP_ASSERT_CORE_LOCKED();
+  if (ip4_uplink_route(NULL, dest, &uplink)) {
+    return ip4_uplink_route_result(uplink);
+  }
+#endif
 #if !LWIP_SINGLE_NETIF
   struct netif *netif;
 

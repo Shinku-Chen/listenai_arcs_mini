@@ -417,7 +417,7 @@ static void voice_player_music_current_event(app_player_t *player,
         s_netease_audition = 0;
         s_netease_audition_start = 0;
         s_netease_audition_end = 0;
-        if (voice_music_list_get_current(&curr_track) == 0) {
+        if (voice_music_list_peek_current(&curr_track) == 0) {
             s_netease_audition = curr_track.m_is_audition;
             s_netease_audition_start = curr_track.m_audition_start;
             s_netease_audition_end = curr_track.m_audition_end;
@@ -441,7 +441,7 @@ static void voice_player_music_current_event(app_player_t *player,
         music_item_t next_track;
 
         music_item_t curr_track;
-        if (voice_music_list_get_current(&curr_track) == 0) {
+        if (voice_music_list_peek_current(&curr_track) == 0) {
             uint64_t now = netease_now_ms();
             double seconds = (double)(s_netease_play_accum_ms +
                                       (s_netease_play_started_ms ? now - s_netease_play_started_ms : 0)) / 1000.0;
@@ -467,7 +467,7 @@ static void voice_player_music_current_event(app_player_t *player,
         music_item_t next_track;
 
         LOGE("[MUSIC] Player error");
-        if (voice_music_list_get_current(&curr_track) == 0) {
+        if (voice_music_list_peek_current(&curr_track) == 0) {
             uint64_t now = netease_now_ms();
             double seconds = (double)(s_netease_play_accum_ms +
                                       (s_netease_play_started_ms ? now - s_netease_play_started_ms : 0)) / 1000.0;
@@ -490,7 +490,7 @@ static void voice_player_music_current_event(app_player_t *player,
         LOGI("[MUSIC] Player stopped");
         {
             music_item_t curr_track;
-            if (voice_music_list_get_current(&curr_track) == 0 &&
+            if (voice_music_list_peek_current(&curr_track) == 0 &&
                 !s_netease_manual_transition && !s_music_play_failed) {
                 uint64_t now = netease_now_ms();
                 double seconds = (double)(s_netease_play_accum_ms +
@@ -821,6 +821,7 @@ int voice_player_music_init(void)
         LOGE("netease record worker initialization failed");
         return -1;
     }
+    app_player_set_http_prefetch(music_player, true);
     if (app_player_register_callback(music_player,
                                      voice_player_music_event,
                                      NULL) != APP_PLAYER_OK) {

@@ -25,9 +25,9 @@ struct ipc_test_param
 int32_t ipc_test_start(struct ipc_test_param *param);
 void ipc_test_stop(void);
 
-#ifdef CFG_AMP_IPC_MASTER
-int32_t ipc_test_start_slave(struct ipc_test_param *conf);
-void ipc_test_stop_slave(void);
+#ifdef CFG_IPC_TEST_INITIATOR
+int32_t ipc_test_start_responder(struct ipc_test_param *conf);
+void ipc_test_stop_responder(void);
 #endif
 
 void ipc_test_case_init(struct mrpc_server_env *mrpc_server);

@@ -38,6 +38,24 @@ config LWIP_TX_BUF_COPY
     help
         Enable TX buffer copy for LWIP
 
+config LWIP_TCP_TIME_WAIT_SECONDS
+    int "TCP TIME_WAIT duration in seconds"
+    default 120
+    range 2 120
+    help
+        Configure the TCP TIME_WAIT duration (2 * TCP_MSL), not the HTTP
+        request timeout. Applies to all TCP connections using this stack.
+        The default preserves the upstream 120-second duration. Lower values
+        reduce retained PCB memory but reduce protection against delayed
+        packets and retransmitted FINs. Validate under adverse networks.
+
+config LWIP_SO_LINGER
+    bool "Enable SO_LINGER socket option"
+    default n
+    help
+        Allow sockets to configure close behavior with SO_LINGER.
+        Sockets that do not set this option retain normal close behavior.
+
 config LWIP_SOCKET_UDP_TX_COPY
     bool "Enable UDP socket TX copy for lwIP sockets"
     default n
@@ -61,6 +79,46 @@ config LWIP_TCPIP_CORE_LOCKING_INPUT
     help
         Value assigned to LWIP_TCPIP_CORE_LOCKING_INPUT in lwipopts.h.
         The default keeps the existing input processing model.
+
+config LWIP_TCPIP_THREAD_PRIO
+    int "lwIP TCP/IP thread priority"
+    default 8
+    range 0 31
+    help
+        Value assigned to TCPIP_THREAD_PRIO in lwipopts.h, i.e. the FreeRTOS
+        priority of the tcpip_thread. The default 8 keeps the historical SDK
+        value.
+
+        Lower this on products where the network stack must not compete with
+        real-time audio: the tcpip thread is one of the heaviest CPU consumers
+        and at the default it shares a priority with the audio render and
+        Bluetooth send threads. Note the trade-off — the tcpip thread drains
+        TCPIP_MBOX_SIZE, so if it is starved behind the WiFi/USB rx threads
+        that feed it, the mbox overflows and packets are dropped, costing
+        throughput. Verify throughput after changing this.
+
+config LWIP_NETDEV_UPLINK_ROUTE
+    bool "Route IPv4 unicast through the NetDev-selected uplink"
+    depends on LISA_NET && SAL_USING_POSIX
+    default n
+    help
+        Keep unbound IPv4 unicast on the interface selected by NetDev, even
+        when a standby interface advertises an overlapping subnet. Respect
+        fixed source addresses and explicitly bound interfaces. An unavailable
+        selected uplink fails routing instead of falling back to standby.
+        DHCP, broadcast, multicast and loopback retain their native handling.
+        Only DHCP on the selected uplink updates the shared DNS resolver;
+        standby leases keep their own DNS until selected by NetDev.
+        This endpoint policy requires IP_FORWARD=0 and defaults off so other
+        applications retain the original lwIP routing.
+
+config LWIP_DHCP_AUTO_DEFAULT_NETIF
+    bool "Set DHCP client interface as the default route"
+    default y
+    help
+        Set an interface as lwIP's default route when its DHCP lease becomes
+        ready. Disable this when a multi-interface policy manager owns default
+        route selection.
 
 config LWIP_PBUF_POOL_SIZE
     int "lwIP pbuf pool size"

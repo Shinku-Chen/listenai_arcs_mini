@@ -9,19 +9,26 @@
  *
  ****************************************************************************************
  */
-#include <stdbool.h>
 #include <stdarg.h>
 
 #include "atcmd.h"
+#include "bt_stack_cfg.h"
+#include "bt_config.h"
 #include "atcmd_bt_if.h"
 #include "atcmd_hash.h"
 #include "log_print.h"
 #include "ls_event.h"
 #include "ls_bt_type.h"
-#include "bt_config.h"
 #include "bt_stack_hal.h"
+#include "bt_app_hal.h"
 #include "ble_plf_config.h"
 #include "nvs.h"
+#if BT_STACK_PRESENT && BT_CALL_PRESENT
+#include "bt_hfp.h"
+#endif
+#if BT_STACK_PRESENT && BT_MUSIC_PRESENT
+#include "bt_avrcp.h"
+#endif
 
 #ifdef CFG_AMP_IPC
 #include "bt_ipc_api.h"
@@ -30,7 +37,7 @@
 #define RETURN_IF_ERROR(cond, err_code, fmt, ...) \
     do { \
         if (cond) { \
-            atcmd_rspdata(fmt, err_code); \
+            atcmd_rspdata(fmt, ##__VA_ARGS__); \
             return ATCMD_ERROR; \
         } \
     }while(0)
@@ -442,15 +449,15 @@ void print_adv_data_structure(const uint8_t* adv_data, uint8_t data_length)
  * @param adv_data
  * @param data_length
  * @param result
- * @return true
+ * @return 1 when a device name is found, otherwise 0
  */
-bool parse_device_name_from_adv_data(const uint8_t* adv_data,
-                                      uint8_t data_length,
-                                      device_name_result_t* result)
+uint8_t parse_device_name_from_adv_data(const uint8_t* adv_data,
+                                        uint8_t data_length,
+                                        device_name_result_t* result)
 {
     if (adv_data == NULL || result == NULL || data_length == 0)
     {
-        return false;
+        return 0;
     }
 
     memset(result, 0, sizeof(device_name_result_t));
@@ -483,7 +490,7 @@ bool parse_device_name_from_adv_data(const uint8_t* adv_data,
 
             if (name_data_length > 0 && name_data_length < sizeof(result->name))
             {
-                result->found = true;
+                result->found = 1;
                 result->is_complete = (ad_type == BLE_GAP_AD_TYPE_COMPLETE_LOCAL_NAME);
                 result->name_length = name_data_length;
 
@@ -492,7 +499,7 @@ bool parse_device_name_from_adv_data(const uint8_t* adv_data,
 
                 if (result->is_complete)
                 {
-                    return true;
+                    return 1;
                 }
             }
         }
@@ -523,7 +530,7 @@ void parse_dev_name(uint8_t *adv_data, uint8_t adv_len)
     CLOG("\n");
 }
 
-#if (BLE_EMB_PRESENT)
+#if (BLE_HOST_PRESENT) && !defined(WCN_TYPE_BT_SINGLE) //(BLE_EMB_PRESENT)
 /// controller
 int atcmd_bleinit(int type, char *params)
 {
@@ -559,34 +566,30 @@ int atcmd_bleinit(int type, char *params)
     return ATCMD_UNKNOWN;
 }
 
+
 int atcmd_blename(int type, char *params)
 {
-    ls_err_t ret;
-    uint8_t init = 0;
-    uint8_t length = BD_NAME_SIZE;
-    uint8_t local_name[BD_NAME_SIZE + 1];
-
-    //CLOGI("%s %d %d %s\n", __func__, __LINE__, type, params);
-
     if (type == ATCMD_PARAM)
     {
-        //CLOGI("%s %d\n",__func__, __LINE__);
         return ATCMD_UNKNOWN;
     }
     else if (type == ATCMD_EXEC)
     {
-        params = atcmd_next_token(&params);
-        CLOGD("atcmd_blename cmd send");
+        char *name;
 
-        if (!params)
-        {
-            atcmd_rspdata("CWAUTOCONN:%d", -ATCMD_ERR_UNSPECIF);
-            return ATCMD_ERROR;
-        }
+        name = atcmd_next_token(&params);
 
-        memcpy(local_name, params, length);
-        #if BT_WIFI_COEX
-        atcmd_blename_send(local_name);
+        RETURN_IF_ERROR(name == NULL, ATCMD_ERR_PARAM_INVALID,
+                        "Invalid param count\r\nexp: AT+BLENAME=ARCS_DEMO");
+        RETURN_IF_ERROR(strlen(name) == 0, ATCMD_ERR_PARAM_INVALID,
+                        "Invalid param\r\nexp: AT+BLENAME=ARCS_DEMO");
+
+        CLOGI("name:%s", name);
+
+        /* the length clamp lives in atcmd_blename_send(), where GAP_NAME_LEN is
+           visible; no oversized copy here any more */
+        #if defined(AT_TYPE_BT)
+        atcmd_blename_send((uint8_t *)name);
         #else
         atcmd_ble_not_support();
         #endif
@@ -595,8 +598,13 @@ int atcmd_blename(int type, char *params)
     }
     else //ATCMD_QUERY
     {
-        //CLOGI("%s %d\n",__func__, __LINE__);
-        return ATCMD_UNKNOWN;
+        char name[64] = {0};
+
+        atcmd_ble_get_name(name, sizeof(name));
+
+        atcmd_rspdata("BLENAME: %s", name);
+
+        return ATCMD_OK;
     }
 
     return ATCMD_UNKNOWN;
@@ -628,7 +636,7 @@ int atcmd_blescanparam(int type, char *params)
         CLOGI("scan_intv:%d", config.scan_intv);
         CLOGI("scan_window:%d", config.scan_window);
 
-        #if BT_WIFI_COEX
+        #if defined(AT_TYPE_BT)
         atcmd_ble_scan_param_send(&config);
         #else
         atcmd_ble_not_support();
@@ -767,7 +775,8 @@ int atcmd_blescanrspdata(int type, char *params)
             atcmd_rspdata("blescanrspdata:%d", ATCMD_ERR_UNSPECIF);
             return ATCMD_ERROR;
         }
-        #if BT_WIFI_COEX
+
+        #if defined(AT_TYPE_BT)
         atcmd_ble_scan_rsp_data_send(&config);
         #else
         atcmd_ble_not_support();
@@ -895,7 +904,7 @@ int atcmd_bleadvparam(int type, char *params)
             RETURN_IF_ERROR(1, ATCMD_ERR_PARAM_INVALID, "param invalid");
         }
 
-        #if BT_WIFI_COEX
+        #if defined(AT_TYPE_BT)
         atcmd_ble_adv_param_send(&config);
         #else
         atcmd_ble_not_support();
@@ -989,7 +998,8 @@ int atcmd_bleadvdata(int type, char *params)
             atcmd_rspdata("bleadvparam:%d", ATCMD_ERR_UNSPECIF);
             return ATCMD_ERROR;
         }
-        #if BT_WIFI_COEX
+
+        #if defined(AT_TYPE_BT)
         atcmd_ble_adv_data_send(&config);
         #else
         atcmd_ble_not_support();
@@ -1022,7 +1032,7 @@ int atcmd_bleadvstart(int type, char *params)
     {
         config.adv_en = 1;
 
-        #if BT_WIFI_COEX
+        #if defined(AT_TYPE_BT)
         atcmd_ble_adv_start_send(&config);
         #else
         atcmd_ble_not_support();
@@ -1053,7 +1063,7 @@ int atcmd_bleadvstop(int type, char *params)
     {
         config.adv_en = 0;
 
-        #if BT_WIFI_COEX
+        #if defined(AT_TYPE_BT)
         atcmd_ble_adv_stop_send(&config);
         #else
         atcmd_ble_not_support();
@@ -1090,14 +1100,16 @@ int atcmd_bleconn(int type, char *params)
                                      &config.remote_addr.addr[2],&config.remote_addr.addr[3],&config.remote_addr.addr[4],&config.remote_addr.addr[5],&config.timeout);
         }
 
-        RETURN_IF_ERROR(cnt<8, ATCMD_ERR_PARAM_INVALID, "Invalid param count\r\nexp: AT+BLECONN=0,11:22:33:78:9a:bc,5000");
+        RETURN_IF_ERROR(cnt<8, ATCMD_ERR_PARAM_INVALID, "Invalid param count\r\nexp: AT+BLECONN=0,11:22:33:78:9a:bc,500");
+        RETURN_IF_ERROR((config.timeout < CON_SUP_TO_MIN) || (config.timeout > CON_SUP_TO_MAX),
+                        ATCMD_ERR_PARAM_INVALID, "Invalid timeout, range: 0x000A-0x0C80 (10 ms units)");
 
         CLOGI("addr_type:%d", config.addr_type);
         CLOGI("timeout  :%d", config.timeout);
 
         CLOGI("atcmd_bleconn MAC %02x:%02x:%02x:%02x:%02x:%02x\n",config.remote_addr.addr[0], config.remote_addr.addr[1],config.remote_addr.addr[2],config.remote_addr.addr[3],config.remote_addr.addr[4],config.remote_addr.addr[5]);
 
-        #if BT_WIFI_COEX
+        #if defined(AT_TYPE_BT)
         atcmd_ble_conn_send(&config);
         #else
         atcmd_ble_not_support();
@@ -1161,7 +1173,7 @@ int atcmd_bleconnupdate(int type, char *params)
             RETURN_IF_ERROR(1, ATCMD_ERR_PARAM_INVALID, "param invalid");
         }
 
-        #if BT_WIFI_COEX
+        #if defined(AT_TYPE_BT)
         atcmd_ble_conn_update_send(&config);
         #else
         atcmd_ble_not_support();
@@ -1202,7 +1214,7 @@ int atcmd_bledisconn(int type, char *params)
         CLOGI("addr_type:%d", config.addr_type);
         CLOGI("MAC %02x:%02x:%02x:%02x:%02x:%02x\n",config.remote_addr.addr[0], config.remote_addr.addr[1],config.remote_addr.addr[2],config.remote_addr.addr[3],config.remote_addr.addr[4],config.remote_addr.addr[5]);
 
-        #if BT_WIFI_COEX
+        #if defined(AT_TYPE_BT)
         atcmd_ble_disconn_send(&config);
         #else
         atcmd_ble_not_support();
@@ -1252,7 +1264,7 @@ int atcmd_bledatalen(int type, char *params)
             RETURN_IF_ERROR(1, ATCMD_ERR_PARAM_INVALID, "param invalid");
         }
 
-        #if BT_WIFI_COEX
+        #if defined(AT_TYPE_BT)
         atcmd_ble_data_len_send(&config);
         #else
         atcmd_ble_not_support();
@@ -1289,7 +1301,7 @@ int atcmd_blesecparam(int type, char *params)
         }
         RETURN_IF_ERROR(cnt<5, ATCMD_ERR_PARAM_INVALID, "Invalid param count");
 
-        #if BT_WIFI_COEX
+        #if defined(AT_TYPE_BT)
         atcmd_ble_sec_param_send(&config);
         #else
         atcmd_ble_not_support();
@@ -1331,8 +1343,7 @@ int atcmd_bleenc(int type, char *params)
             RETURN_IF_ERROR(1, ATCMD_ERR_PARAM_INVALID, "Invalid param");
         }
 
-
-        #if BT_WIFI_COEX
+        #if defined(AT_TYPE_BT)
         atcmd_ble_enc_send(&config);
         #else
         atcmd_ble_not_support();
@@ -1414,7 +1425,7 @@ int atcmd_blekeyreply(int type, char *params)
             return ATCMD_ERROR;
         }
 
-        #if BT_WIFI_COEX
+        #if defined(AT_TYPE_BT)
         atcmd_ble_key_reply_send(&config);
         #else
         atcmd_ble_not_support();
@@ -1433,64 +1444,7 @@ int atcmd_blekeyreply(int type, char *params)
 }
 
 
-int atcmd_bleencdev(int type, char *params)
-{
-    if (type == ATCMD_PARAM)
-    {
-        //CLOGI("%s %d\n",__func__, __LINE__);
-        return ATCMD_UNKNOWN;
-    }
-    else if (type == ATCMD_EXEC)
-    {
-
-        //atcmd_ble_enc_dev_send();
-
-        return ATCMD_OK;
-
-    }
-    else //ATCMD_QUERY
-    {
-        //CLOGI("%s %d\n",__func__, __LINE__);
-        return ATCMD_UNKNOWN;
-    }
-
-    return ATCMD_UNKNOWN;
-
-}
-
-int atcmd_blebtencclear(int type, char *params)
-{
-    int res;
-    ble_enc_clear_t config = {0};
-
-    if (type == ATCMD_PARAM)
-    {
-        //CLOGI("%s %d\n",__func__, __LINE__);
-        return ATCMD_UNKNOWN;
-    }
-    else if (type == ATCMD_EXEC)
-    {
-        int cnt = 0;
-        if (params)
-        {
-            cnt = my_sscanf(params, "0x%hhx%*[ ,]%hhx%*1[:]%hhx%*1[:]%hhx%*1[:]%hhx%*1[:]%hhx%*1[:]%hhx ", &config.type, &config.bd_addr.addr[0], &config.bd_addr.addr[1],
-                                                                 &config.bd_addr.addr[2], &config.bd_addr.addr[3],&config.bd_addr.addr[4],&config.bd_addr.addr[5]);
-        }
-        RETURN_IF_ERROR(cnt!=7, ATCMD_ERR_PARAM_INVALID, "Invalid param count");
-
-        atcmd_ble_bt_enc_clear_send(&config);
-
-        return ATCMD_OK;
-    }
-    else //ATCMD_QUERY
-    {
-        //CLOGI("%s %d\n",__func__, __LINE__);
-        return ATCMD_UNKNOWN;
-    }
-
-    return ATCMD_UNKNOWN;
-
-}
+static int atcmd_paired_list(int type, char *params, uint8_t classic);
 
 int atcmd_blenonsignaltx(int type, char *params)
 {
@@ -1521,11 +1475,12 @@ int atcmd_blenonsignaltx(int type, char *params)
         CLOGI("phy     :%d", phy);
         CLOGI("fhss    :%d", fhss);
 
-        #if BT_WIFI_COEX
+        #if defined(AT_TYPE_BT)
         atcmd_ble_nonsignal_tx_send(channel, data_len, payload, phy, fhss);
         #else
         atcmd_bt_not_support();
         #endif
+
         return ATCMD_OK;
     }
     else //ATCMD_QUERY
@@ -1568,11 +1523,12 @@ int atcmd_blenonsignalrx(int type, char *params)
         CLOGI("mod_idx         :%d", mod_idx);
         CLOGI("infinite_rx_mode:%d", infinite_rx_mode);
 
-        #if BT_WIFI_COEX
+        #if defined(AT_TYPE_BT)
         atcmd_ble_nonsignal_rx_send(channel, phy, mod_idx, infinite_rx_mode);
         #else
         atcmd_bt_not_support();
         #endif
+
         return ATCMD_OK;
     }
     else //ATCMD_QUERY
@@ -1599,11 +1555,12 @@ int atcmd_blenonsignalend(int type, char *params)
     }
     else if (type == ATCMD_EXEC)
     {
-        #if BT_WIFI_COEX
+        #if defined(AT_TYPE_BT)
         atcmd_ble_nonsignal_end_send();
         #else
         atcmd_bt_not_support();
         #endif
+
         return ATCMD_OK;
     }
     else //ATCMD_QUERY
@@ -1615,7 +1572,145 @@ int atcmd_blenonsignalend(int type, char *params)
     return ATCMD_UNKNOWN;
 }
 
+
+int atcmd_hbleadvstart(int type, char *params)
+{
+    ls_err_t ret;
+    uint8_t mode = 0;
+
+    //CLOGI("%s %d %d %s\n", __func__, __LINE__, type, params);
+
+    if (type == ATCMD_PARAM)
+    {
+        //CLOGI("%s %d\n",__func__, __LINE__);
+        return ATCMD_UNKNOWN;
+    }
+    else if (type == ATCMD_EXEC)
+    {
+        params = atcmd_next_token(&params);
+        if (!params)
+        {
+            atcmd_rspdata("CWAUTOCONN:%d", -ATCMD_ERR_UNSPECIF);
+            return ATCMD_ERROR;
+        }
+        mode = atoi(params);
+
+        atcmd_hble_adv_start_send(mode);
+
+        return ATCMD_OK;
+    }
+    else //ATCMD_QUERY
+    {
+        //CLOGI("%s %d\n",__func__, __LINE__);
+        return ATCMD_UNKNOWN;
+    }
+
+    return ATCMD_UNKNOWN;
+
+}
+int atcmd_hbleadvstop(int type, char *params)
+{
+    ls_err_t ret;
+    uint8_t init = 0;
+
+    //CLOGI("%s %d %d %s\n", __func__, __LINE__, type, params);
+
+    if (type == ATCMD_PARAM)
+    {
+        //CLOGI("%s %d\n",__func__, __LINE__);
+        return ATCMD_UNKNOWN;
+    }
+    else if (type == ATCMD_EXEC)
+    {
+        atcmd_hble_adv_stop_send();
+        return ATCMD_OK;
+    }
+    else //ATCMD_QUERY
+    {
+        //CLOGI("%s %d\n",__func__, __LINE__);
+        return ATCMD_UNKNOWN;
+    }
+
+    return ATCMD_UNKNOWN;
+
+}
+
+
+
 /// host
+
+#endif // (BLE_HOST_PRESENT) && !defined(WCN_TYPE_BT_SINGLE)
+// atcmd_hbtopen / atcmd_hbtclose are classic-BT host commands — keep compiled in both_single.
+static int atcmd_pair_hex(char c)
+{
+    if(c >= '0' && c <= '9') return c - '0';
+    if(c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if(c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int atcmd_paired_list(int type, char *params, uint8_t classic)
+{
+    atcmd_pair_req_t req = {0};
+    req.classic = classic;
+
+    if(type == ATCMD_PARAM)
+    {
+        atcmd_rspdata("%sPAIREDLIST: ? | =AA:BB:CC:DD:EE:FF | =all", classic ? "BT" : "BLE");
+        return ATCMD_OK;
+    }
+    if(type == ATCMD_QUERY)
+    {
+        req.operation = ATCMD_PAIR_QUERY;
+    }
+    else if(type == ATCMD_EXEC)
+    {
+        /* A bare command or malformed address must never clear storage. */
+        RETURN_IF_ERROR(params == NULL, ATCMD_ERR_PARAM_INVALID, "Missing address or all");
+        while(*params == ' ' || *params == '\t') params++;
+        size_t len = strlen(params);
+        while(len && (params[len - 1] == ' ' || params[len - 1] == '\t')) len--;
+
+        if(len == 3 && strncmp(params, "all", 3) == 0)
+        {
+            req.operation = ATCMD_PAIR_CLEAR;
+        }
+        else
+        {
+            RETURN_IF_ERROR(len != 17, ATCMD_ERR_PARAM_INVALID, "Invalid address");
+            for(uint8_t i = 0; i < 6; i++)
+            {
+                int hi = atcmd_pair_hex(params[i * 3]);
+                int lo = atcmd_pair_hex(params[i * 3 + 1]);
+                RETURN_IF_ERROR(hi < 0 || lo < 0 || (i < 5 && params[i * 3 + 2] != ':'),
+                                ATCMD_ERR_PARAM_INVALID, "Invalid address");
+                /* AT addresses use conventional MSB-first notation. */
+                req.addr[5 - i] = (uint8_t)((hi << 4) | lo);
+            }
+            req.operation = ATCMD_PAIR_DELETE;
+        }
+    }
+    else
+    {
+        return ATCMD_UNKNOWN;
+    }
+
+    return atcmd_paired_list_send(&req) == LS_OK ? ATCMD_OK : ATCMD_ERROR;
+}
+
+#if (BLE_HOST_PRESENT) && !defined(WCN_TYPE_BT_SINGLE)
+static int atcmd_blepairedlist(int type, char *params)
+{
+    return atcmd_paired_list(type, params, 0);
+}
+#endif
+
+#if BT_STACK_PRESENT
+static int atcmd_btpairedlist(int type, char *params)
+{
+    return atcmd_paired_list(type, params, 1);
+}
+#endif
 
 int atcmd_hbtopen(int type, char *params)
 {
@@ -1689,71 +1784,9 @@ int atcmd_hbtclose(int type, char *params)
 
 }
 
-int atcmd_hbleadvstart(int type, char *params)
-{
-    ls_err_t ret;
-    uint8_t mode = 0;
 
-    //CLOGI("%s %d %d %s\n", __func__, __LINE__, type, params);
 
-    if (type == ATCMD_PARAM)
-    {
-        //CLOGI("%s %d\n",__func__, __LINE__);
-        return ATCMD_UNKNOWN;
-    }
-    else if (type == ATCMD_EXEC)
-    {
-        params = atcmd_next_token(&params);
-        if (!params)
-        {
-            atcmd_rspdata("CWAUTOCONN:%d", -ATCMD_ERR_UNSPECIF);
-            return ATCMD_ERROR;
-        }
-        mode = atoi(params);
-
-        atcmd_hble_adv_start_send(mode);
-
-        return ATCMD_OK;
-    }
-    else //ATCMD_QUERY
-    {
-        //CLOGI("%s %d\n",__func__, __LINE__);
-        return ATCMD_UNKNOWN;
-    }
-
-    return ATCMD_UNKNOWN;
-
-}
-int atcmd_hbleadvstop(int type, char *params)
-{
-    ls_err_t ret;
-    uint8_t init = 0;
-
-    //CLOGI("%s %d %d %s\n", __func__, __LINE__, type, params);
-
-    if (type == ATCMD_PARAM)
-    {
-        //CLOGI("%s %d\n",__func__, __LINE__);
-        return ATCMD_UNKNOWN;
-    }
-    else if (type == ATCMD_EXEC)
-    {
-        atcmd_hble_adv_stop_send();
-        return ATCMD_OK;
-    }
-    else //ATCMD_QUERY
-    {
-        //CLOGI("%s %d\n",__func__, __LINE__);
-        return ATCMD_UNKNOWN;
-    }
-
-    return ATCMD_UNKNOWN;
-
-}
-
-#endif
-
-#if (BT_EMB_PRESENT)
+#if (1) //(BT_EMB_PRESENT)
 int atcmd_btinquiry(int type, char *params)
 {
     int res;
@@ -1782,7 +1815,7 @@ int atcmd_btinquiry(int type, char *params)
         CLOGI("inq_len:%d", config.inq_len);
         CLOGI("nb_rsp :%d", config.nb_rsp);
 
-        #if (BT_WIFI_COEX && BT_EMB_PRESENT)
+        #if (defined(AT_TYPE_BT) && BT_EMB_PRESENT)
         atcmd_bt_inquiry_send(&config);
         #else
         atcmd_bt_not_support();
@@ -1821,11 +1854,13 @@ int atcmd_btscan(int type, char *params)
             return ATCMD_ERROR;
         }
         enable = atoi(params);
-#if (BT_WIFI_COEX && BT_EMB_PRESENT)
+
+        #if (defined(AT_TYPE_BT) && BT_EMB_PRESENT)
         atcmd_bt_scan_send(enable);
-#else
+        #else
         atcmd_bt_not_support();
-#endif
+        #endif
+
         return ATCMD_OK;
     }
     else //ATCMD_QUERY
@@ -1859,11 +1894,13 @@ int atcmd_btdutmode(int type, char *params)
             return ATCMD_ERROR;
         }
         enable = atoi(params);
-#if (BT_WIFI_COEX && BT_EMB_PRESENT)
+
+        #if (defined(AT_TYPE_BT) && BT_EMB_PRESENT)
         atcmd_bt_dutmode_send(enable);
-#else
+        #else
         atcmd_bt_not_support();
-#endif
+        #endif
+
         return ATCMD_OK;
     }
     else //ATCMD_QUERY
@@ -1902,7 +1939,7 @@ int atcmd_btconn(int type, char *params)
         CLOGI("clk_off           :%d", config.clk_off);
         CLOGI("switch_en         :%d", config.switch_en);
 
-        #if (BT_WIFI_COEX && BT_EMB_PRESENT)
+        #if (defined(AT_TYPE_BT) && BT_EMB_PRESENT)
         atcmd_bt_conn_send(&config);
         #else
         atcmd_bt_not_support();
@@ -1938,11 +1975,11 @@ int atcmd_btdisconn(int type, char *params)
             cnt = my_sscanf(params, "%hhi%*[ ,]%hhx%*1[:]%hhx%*1[:]%hhx%*1[:]%hhx%*1[:]%hhx%*1[:]%hhx ", &config.addr_type, &config.remote_addr.addr[0], &config.remote_addr.addr[1],
                                                                  &config.remote_addr.addr[2], &config.remote_addr.addr[3],&config.remote_addr.addr[4],&config.remote_addr.addr[5]);
         }
-        RETURN_IF_ERROR(cnt<7, ATCMD_ERR_PARAM_INVALID, "Invalid param count\r\nexp: AT+BLEDISCONN=0x80,11:22:33:44:78:9a:bc");
+        RETURN_IF_ERROR(cnt<7, ATCMD_ERR_PARAM_INVALID, "Invalid param count\r\nexp: AT+BTDISCONN=0,11:22:33:78:9a:bc");
         CLOGI("addr_type:%d", config.addr_type);
         CLOGI("atcmd_btdisconn MAC %02x:%02x:%02x:%02x:%02x:%02x", config.remote_addr.addr[0], config.remote_addr.addr[1], config.remote_addr.addr[2],config.remote_addr.addr[3],config.remote_addr.addr[4],config.remote_addr.addr[5]);
 
-        #if (BT_WIFI_COEX && BT_EMB_PRESENT)
+        #if (defined(AT_TYPE_BT) && BT_EMB_PRESENT)
         atcmd_bt_disconn_send(&config);
         #else
         atcmd_bt_not_support();
@@ -1992,7 +2029,7 @@ int atcmd_btnonsignaltx(int type, char *params)
         CLOGI("tx_power:%d", config.tx_power);
         CLOGI("tx_value:%d", config.tx_value);
 
-        #if (BT_WIFI_COEX && BT_EMB_PRESENT)
+        #if (defined(AT_TYPE_BT) && BT_EMB_PRESENT)
         atcmd_bt_non_signal_tx_send(&config);
         #else
         atcmd_bt_not_support();
@@ -2039,7 +2076,8 @@ int atcmd_btnonsignalrx(int type, char *params)
         CLOGI("infinite_mode:%d", config.infinite_mode);
 
         CLOGI("MAC %02x:%02x:%02x:%02x:%02x:%02x", config.peer_bd_addr.addr[0], config.peer_bd_addr.addr[1], config.peer_bd_addr.addr[2],config.peer_bd_addr.addr[3],config.peer_bd_addr.addr[4],config.peer_bd_addr.addr[5]);
-        #if (BT_WIFI_COEX && BT_EMB_PRESENT)
+
+        #if (defined(AT_TYPE_BT) && BT_EMB_PRESENT)
         atcmd_bt_non_signal_rx_send(&config);
         #else
         atcmd_bt_not_support();
@@ -2065,7 +2103,8 @@ int atcmd_btnonsignaldisable(int type, char *params)
     }
     else if (type == ATCMD_EXEC)
     {
-        #if (BT_WIFI_COEX && BT_EMB_PRESENT)
+
+        #if (defined(AT_TYPE_BT) && BT_EMB_PRESENT)
         atcmd_bt_non_signal_disable_send();
         #else
         atcmd_bt_not_support();
@@ -2092,12 +2131,11 @@ int atcmd_btnonsignalrxgetdata(int type, char *params)
     }
     else if (type == ATCMD_EXEC)
     {
-        #if (BT_WIFI_COEX && BT_EMB_PRESENT)
+        #if (defined(AT_TYPE_BT) && BT_EMB_PRESENT)
         atcmd_bt_non_signal_rx_get_data_send();
         #else
         atcmd_bt_not_support();
         #endif
-
         return ATCMD_OK;
     }
     else //ATCMD_QUERY
@@ -2109,16 +2147,665 @@ int atcmd_btnonsignalrxgetdata(int type, char *params)
     return ATCMD_UNKNOWN;
 
 }
+
+#if BT_MUSIC_SOURCE_SEND_DUMMY
+int atcmd_btmusicdummystart(int type, char *params)
+{
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
+    (void)params;
+
+    if (type != ATCMD_EXEC)
+    {
+        return ATCMD_UNKNOWN;
+    }
+
+    RETURN_IF_ERROR((stack_env->bt_open != BT_STATE_OPENED) ||
+                    (stack_env->bt_classic_a2dp_connected != 1),
+                    ATCMD_ERR_UNSPECIF,
+                    "BTMUSICDUMMYSTART:FAIL");
+
+    atcmd_bt_music_dummy_start_send();
+    atcmd_rspdata("BTMUSICDUMMYSTART:OK");
+    return ATCMD_OK;
+}
+
+int atcmd_btmusicdummystop(int type, char *params)
+{
+    (void)params;
+
+    if (type != ATCMD_EXEC)
+    {
+        return ATCMD_UNKNOWN;
+    }
+
+    atcmd_bt_music_dummy_stop_send();
+    atcmd_rspdata("BTMUSICDUMMYSTOP:OK");
+    return ATCMD_OK;
+}
 #endif
 
-#if (BT_EMB_PRESENT)
-extern void ld_bd_addr_get(void* bd_addr);
+#if BT_HFP_CALL_SOURCE_DUMMY
+static uint8_t atcmd_bthfpdummy_is_ready(void)
+{
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
+    return ((stack_env->bt_open == BT_STATE_OPENED) &&
+            (stack_env->bt_classic_hfp_connected == 1));
+}
+
+int atcmd_bthfpdummyring(int type, char *params)
+{
+    (void)params;
+
+    if (type != ATCMD_EXEC)
+    {
+        return ATCMD_UNKNOWN;
+    }
+
+    RETURN_IF_ERROR(!atcmd_bthfpdummy_is_ready(),
+                    ATCMD_ERR_UNSPECIF,
+                    "BTHFPDUMMYRING:FAIL");
+
+    RETURN_IF_ERROR(!atcmd_bt_hfp_dummy_ring_send(),
+                    ATCMD_ERR_UNSPECIF, "BTHFPDUMMYRING:FAIL");
+    atcmd_rspdata("BTHFPDUMMYRING:OK");
+    return ATCMD_OK;
+}
+
+int atcmd_bthfpdummyanswer(int type, char *params)
+{
+    (void)params;
+
+    if (type != ATCMD_EXEC)
+    {
+        return ATCMD_UNKNOWN;
+    }
+
+    RETURN_IF_ERROR(!atcmd_bthfpdummy_is_ready(),
+                    ATCMD_ERR_UNSPECIF,
+                    "BTHFPDUMMYANSWER:FAIL");
+
+    RETURN_IF_ERROR(!atcmd_bt_hfp_dummy_answer_send(),
+                    ATCMD_ERR_UNSPECIF, "BTHFPDUMMYANSWER:FAIL");
+    atcmd_rspdata("BTHFPDUMMYANSWER:OK");
+    return ATCMD_OK;
+}
+
+int atcmd_bthfpdummyhangup(int type, char *params)
+{
+    (void)params;
+
+    if (type != ATCMD_EXEC)
+    {
+        return ATCMD_UNKNOWN;
+    }
+
+    RETURN_IF_ERROR(!atcmd_bthfpdummy_is_ready(),
+                    ATCMD_ERR_UNSPECIF,
+                    "BTHFPDUMMYHANGUP:FAIL");
+
+    RETURN_IF_ERROR(!atcmd_bt_hfp_dummy_hangup_send(),
+                    ATCMD_ERR_UNSPECIF, "BTHFPDUMMYHANGUP:FAIL");
+    atcmd_rspdata("BTHFPDUMMYHANGUP:OK");
+    return ATCMD_OK;
+}
 #endif
 
-#if (BLE_EMB_PRESENT)
-extern void llm_get_local_pub_addr(uint8_t *addr);
+#if BT_STACK_PRESENT && BT_CALL_PRESENT
+/* AT OK below means that a request was queued, not accepted by the peer. */
+static uint8_t atcmd_bthfp_is_ready(uint8_t conidx)
+{
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
+    return ((stack_env->bt_open == BT_STATE_OPENED) &&
+            (stack_env->bt_classic_hfp_connected == 1) &&
+            (stack_env->bt_classic_conidx == conidx));
+}
+
+static int atcmd_bthfp_parse_value(int type, char *params, bt_at_hfp_value_t *config)
+{
+    int cnt;
+    int conidx;
+    int value;
+
+    if(type != ATCMD_EXEC || params == NULL)
+    {
+        return 0;
+    }
+
+    cnt = my_sscanf(params, "%i%*[ ,]%i", &conidx, &value);
+    if(cnt != 2 || conidx < 0 || conidx > UINT8_MAX || value < 0 || value > UINT8_MAX)
+    {
+        return 0;
+    }
+    config->conidx = (uint8_t)conidx;
+    config->value = (uint8_t)value;
+    return 1;
+}
+
+int atcmd_bthfpcallin(int type, char *params)
+{
+    bt_at_hfp_value_t config = {0};
+
+    RETURN_IF_ERROR(!atcmd_bthfp_parse_value(type, params, &config),
+                    ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTHFPCALLIN=0,0");
+    RETURN_IF_ERROR(!atcmd_bthfp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                    "BTHFPCALLIN:FAIL");
+
+    RETURN_IF_ERROR(!atcmd_bt_hfp_call_in_send(&config),
+                    ATCMD_ERR_UNSPECIF, "BTHFPCALLIN:FAIL");
+    atcmd_rspdata("BTHFPCALLIN:OK");
+    return ATCMD_OK;
+}
+
+int atcmd_bthfpcallstart(int type, char *params)
+{
+    bt_at_hfp_value_t config = {0};
+
+    RETURN_IF_ERROR(!atcmd_bthfp_parse_value(type, params, &config),
+                    ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTHFPCALLSTART=0,0");
+    RETURN_IF_ERROR(!atcmd_bthfp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                    "BTHFPCALLSTART:FAIL");
+
+    RETURN_IF_ERROR(!atcmd_bt_hfp_call_start_send(&config),
+                    ATCMD_ERR_UNSPECIF, "BTHFPCALLSTART:FAIL");
+    atcmd_rspdata("BTHFPCALLSTART:OK");
+    return ATCMD_OK;
+}
+
+int atcmd_bthfpcallend(int type, char *params)
+{
+    bt_at_hfp_value_t config = {0};
+
+    RETURN_IF_ERROR(!atcmd_bthfp_parse_value(type, params, &config),
+                    ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTHFPCALLEND=0,0");
+    RETURN_IF_ERROR(!atcmd_bthfp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                    "BTHFPCALLEND:FAIL");
+
+    RETURN_IF_ERROR(!atcmd_bt_hfp_call_end_send(&config),
+                    ATCMD_ERR_UNSPECIF, "BTHFPCALLEND:FAIL");
+    atcmd_rspdata("BTHFPCALLEND:OK");
+    return ATCMD_OK;
+}
+
+int atcmd_bthfpring(int type, char *params)
+{
+    uint8_t enable = 0;
+    int cnt;
+
+    if(type != ATCMD_EXEC)
+    {
+        return ATCMD_UNKNOWN;
+    }
+
+    cnt = my_sscanf(params, "%hhi", &enable);
+    RETURN_IF_ERROR((cnt != 1) || (enable > 1),
+                    ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTHFPRING=1");
+
+    atcmd_bt_hfp_ring_send(enable);
+    atcmd_rspdata("BTHFPRING:OK");
+    return ATCMD_OK;
+}
+
+int atcmd_bthfpsco(int type, char *params)
+{
+    bt_at_hfp_sco_t config = {0};
+    int cnt;
+
+    if(type != ATCMD_EXEC)
+    {
+        return ATCMD_UNKNOWN;
+    }
+
+    cnt = my_sscanf(params, "%hhi%*[ ,]%hhi%*[ ,]%hhi",
+                    &config.conidx, &config.enable, &config.value);
+    RETURN_IF_ERROR((cnt != 3) ||
+                    (config.enable > 1) ||
+                    (config.enable && (config.value > HFP_MEDIA_CODEC_SCO)),
+                    ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTHFPSCO=0,1,2");
+    RETURN_IF_ERROR(!atcmd_bthfp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                    "BTHFPSCO:FAIL");
+
+    RETURN_IF_ERROR(!atcmd_bt_hfp_sco_send(&config),
+                    ATCMD_ERR_UNSPECIF, "BTHFPSCO:FAIL");
+    atcmd_rspdata("BTHFPSCO:OK");
+    return ATCMD_OK;
+}
+
+int atcmd_bthfpcodec(int type, char *params)
+{
+    bt_at_hfp_value_t config = {0};
+
+    RETURN_IF_ERROR(!atcmd_bthfp_parse_value(type, params, &config) ||
+                    (config.value > HFP_MEDIA_CODEC_SCO),
+                    ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTHFPCODEC=0,2");
+    RETURN_IF_ERROR(!atcmd_bthfp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                    "BTHFPCODEC:FAIL");
+
+    RETURN_IF_ERROR(!atcmd_bt_hfp_codec_send(&config),
+                    ATCMD_ERR_UNSPECIF, "BTHFPCODEC:FAIL");
+    atcmd_rspdata("BTHFPCODEC:OK");
+    return ATCMD_OK;
+}
+
+int atcmd_bthfpdtmf(int type, char *params)
+{
+    bt_at_hfp_value_t config = {0};
+
+    /* The HFP API accepts digits 0..9 and STAR/SHARP enums, not ASCII. */
+    RETURN_IF_ERROR(!atcmd_bthfp_parse_value(type, params, &config) ||
+                    (config.value > 9 && config.value != BT_HF_DTMF_STAR &&
+                     config.value != BT_HF_DTMF_SHARP),
+                    ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTHFPDTMF=0,1 (0-9,19=*,20=#)");
+    RETURN_IF_ERROR(!atcmd_bthfp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                    "BTHFPDTMF:FAIL");
+
+    RETURN_IF_ERROR(!atcmd_bt_hfp_dtmf_send(&config),
+                    ATCMD_ERR_UNSPECIF, "BTHFPDTMF:FAIL");
+    atcmd_rspdata("BTHFPDTMF:OK");
+    return ATCMD_OK;
+}
+
+int atcmd_bthfpvr(int type, char *params)
+{
+    bt_at_hfp_value_t config = {0};
+
+    RETURN_IF_ERROR(!atcmd_bthfp_parse_value(type, params, &config) ||
+                    (config.value > 1),
+                    ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTHFPVR=0,1");
+    RETURN_IF_ERROR(!atcmd_bthfp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                    "BTHFPVR:FAIL");
+
+    RETURN_IF_ERROR(!atcmd_bt_hfp_vr_send(&config),
+                    ATCMD_ERR_UNSPECIF, "BTHFPVR:FAIL");
+    atcmd_rspdata("BTHFPVR:OK");
+    return ATCMD_OK;
+}
+
+int atcmd_bthfpchld(int type, char *params)
+{
+    bt_at_hfp_value_t config = {0};
+
+    RETURN_IF_ERROR(!atcmd_bthfp_parse_value(type, params, &config),
+                    ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTHFPCHLD=0,2");
+    RETURN_IF_ERROR(!atcmd_bthfp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                    "BTHFPCHLD:FAIL");
+
+    RETURN_IF_ERROR(!atcmd_bt_hfp_chld_send(&config),
+                    ATCMD_ERR_UNSPECIF, "BTHFPCHLD:FAIL");
+    atcmd_rspdata("BTHFPCHLD:OK");
+    return ATCMD_OK;
+}
+
+int atcmd_bthfpnrec(int type, char *params)
+{
+    bt_at_hfp_value_t config = {0};
+
+    RETURN_IF_ERROR(!atcmd_bthfp_parse_value(type, params, &config) ||
+                    (config.value > 1),
+                    ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTHFPNREC=0,0");
+    RETURN_IF_ERROR(!atcmd_bthfp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                    "BTHFPNREC:FAIL");
+
+    RETURN_IF_ERROR(!atcmd_bt_hfp_nrec_send(&config),
+                    ATCMD_ERR_UNSPECIF, "BTHFPNREC:FAIL");
+    atcmd_rspdata("BTHFPNREC:OK");
+    return ATCMD_OK;
+}
+
+int atcmd_bthfpvol(int type, char *params)
+{
+    bt_at_hfp_value_t config = {0};
+
+    RETURN_IF_ERROR(!atcmd_bthfp_parse_value(type, params, &config) ||
+                    (config.value > 15),
+                    ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTHFPVOL=0,8");
+    RETURN_IF_ERROR(!atcmd_bthfp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                    "BTHFPVOL:FAIL");
+
+    RETURN_IF_ERROR(!atcmd_bt_hfp_volume_send(&config),
+                    ATCMD_ERR_UNSPECIF, "BTHFPVOL:FAIL");
+    atcmd_rspdata("BTHFPVOL:OK");
+    return ATCMD_OK;
+}
+
+static int atcmd_bthfp_volume_step(int type, char *params, uint8_t up)
+{
+    bt_at_hfp_value_t config = {0};
+    int cnt;
+
+    if(type != ATCMD_EXEC)
+    {
+        return ATCMD_UNKNOWN;
+    }
+
+    cnt = my_sscanf(params, "%hhi", &config.conidx);
+    if(up)
+    {
+        RETURN_IF_ERROR(cnt != 1, ATCMD_ERR_PARAM_INVALID,
+                        "Invalid param\r\nexp: AT+BTHFPVOLUP=0");
+        RETURN_IF_ERROR(!atcmd_bthfp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                        "BTHFPVOLUP:FAIL");
+        RETURN_IF_ERROR(!atcmd_bt_hfp_volume_up_send(&config),
+                        ATCMD_ERR_UNSPECIF, "BTHFPVOLUP:FAIL");
+        atcmd_rspdata("BTHFPVOLUP:OK");
+    }
+    else
+    {
+        RETURN_IF_ERROR(cnt != 1, ATCMD_ERR_PARAM_INVALID,
+                        "Invalid param\r\nexp: AT+BTHFPVOLDOWN=0");
+        RETURN_IF_ERROR(!atcmd_bthfp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                        "BTHFPVOLDOWN:FAIL");
+        RETURN_IF_ERROR(!atcmd_bt_hfp_volume_down_send(&config),
+                        ATCMD_ERR_UNSPECIF, "BTHFPVOLDOWN:FAIL");
+        atcmd_rspdata("BTHFPVOLDOWN:OK");
+    }
+    return ATCMD_OK;
+}
+
+int atcmd_bthfpvolup(int type, char *params)
+{
+    return atcmd_bthfp_volume_step(type, params, 1);
+}
+
+int atcmd_bthfpvoldown(int type, char *params)
+{
+    return atcmd_bthfp_volume_step(type, params, 0);
+}
 #endif
-extern void ble_gap_set_loc_pub_addr(uint8_t *addr);
+
+#if BT_STACK_PRESENT && BT_MUSIC_PRESENT
+static uint8_t atcmd_btavrcp_is_ready(uint8_t conidx)
+{
+    bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+
+    return ((stack_env->bt_open == BT_STATE_OPENED) &&
+            (stack_env->bt_classic_connected == 1) &&
+            (stack_env->bt_classic_avrcp_connected == 1) &&
+            (stack_env->bt_classic_conidx == conidx));
+}
+
+/* Parse a bounded decimal or hexadecimal value without libc conversion. */
+static uint8_t atcmd_bt_parse_u32(char **param, uint32_t max, uint32_t *value)
+{
+    char *p = *param;
+    uint32_t base = 10;
+    uint32_t parsed = 0;
+    uint8_t digit;
+    char *digits;
+
+    while(*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' ||
+          *p == '\v' || *p == '\f') p++;
+    if(*p == '0' && (p[1] == 'x' || p[1] == 'X'))
+    {
+        base = 16;
+        p += 2;
+    }
+    if(*p == '-' || *p == '+') return 0;
+    digits = p;
+    if(*p == '\0') return 0;
+    while(*p != '\0')
+    {
+        if(*p >= '0' && *p <= '9') digit = (uint8_t)(*p - '0');
+        else if(*p >= 'a' && *p <= 'f') digit = (uint8_t)(*p - 'a' + 10);
+        else if(*p >= 'A' && *p <= 'F') digit = (uint8_t)(*p - 'A' + 10);
+        else break;
+        if(digit >= base || digit > max || parsed > (max - digit) / base) return 0;
+        parsed = parsed * base + digit;
+        p++;
+    }
+    if(p == digits) return 0;
+    *param = p;
+    *value = parsed;
+    return 1;
+}
+
+/* Parse before narrowing to uint8_t; reject overflow and trailing garbage. */
+static uint8_t atcmd_btavdtpflowctrl_parse(char *params, uint8_t *conidx, uint8_t *hold)
+{
+    uint32_t value;
+
+    if(params == NULL || !atcmd_bt_parse_u32(&params, 0xffffffffU, &value) ||
+       value < BLE_CONNECTION_MAX ||
+       value >= BLE_CONNECTION_MAX + MAX_NB_ACTIVE_ACL)
+    {
+        return 0;
+    }
+    *conidx = (uint8_t)value;
+    while(*params == ' ' || *params == '\t' || *params == '\r' ||
+          *params == '\n') params++;
+    if(*params++ != ',') return 0;
+    if(!atcmd_bt_parse_u32(&params, 1, &value)) return 0;
+    *hold = (uint8_t)value;
+    while(*params == ' ' || *params == '\t' || *params == '\r' ||
+          *params == '\n') params++;
+    return *params == '\0';
+}
+
+/* Manual RX gate, independent of automatic AVDTP buffer-limit protection.
+ * All stack access runs in the BT task, including the completion response.
+ */
+static int atcmd_btavdtpflowctrl(int type, char *params)
+{
+    uint8_t conidx = 0;
+    uint8_t hold = 0;
+
+    if(type == ATCMD_PARAM)
+    {
+        atcmd_rspdata("BTAVDTPFLOWCTRL=<conidx>,<hold:0|1>");
+        return ATCMD_OK;
+    }
+    if(type != ATCMD_EXEC)
+    {
+        return ATCMD_UNKNOWN;
+    }
+
+    RETURN_IF_ERROR(!atcmd_btavdtpflowctrl_parse(params, &conidx, &hold),
+                    ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTAVDTPFLOWCTRL=%u,0|1",
+                    BLE_CONNECTION_MAX);
+    RETURN_IF_ERROR(!atcmd_bt_avdtp_flow_ctrl_send(conidx, hold),
+                    ATCMD_ERR_UNSPECIF, "BTAVDTPFLOWCTRL:QUEUE_FAIL");
+    return ATCMD_OK;
+}
+
+static int atcmd_btavrcp_parse_value(int type, char *params, bt_at_avrcp_value_t *config)
+{
+    int cnt;
+
+    if(type != ATCMD_EXEC)
+    {
+        return 0;
+    }
+
+    cnt = my_sscanf(params, "%hhi%*[ ,]%hhi", &config->conidx, &config->value);
+    return (cnt == 2);
+}
+
+int atcmd_btavrcpcap(int type, char *params)
+{
+    uint8_t conidx = 0;
+    int cnt;
+
+    if(type != ATCMD_EXEC)
+    {
+        return ATCMD_UNKNOWN;
+    }
+
+    cnt = my_sscanf(params, "%hhi", &conidx);
+    RETURN_IF_ERROR(cnt != 1, ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTAVRCPCAP=0");
+    RETURN_IF_ERROR(!atcmd_btavrcp_is_ready(conidx), ATCMD_ERR_UNSPECIF,
+                    "BTAVRCPCAP:FAIL");
+
+    atcmd_bt_avrcp_cap_send(conidx);
+    atcmd_rspdata("BTAVRCPCAP:OK");
+    return ATCMD_OK;
+}
+
+int atcmd_btavrcpvol(int type, char *params)
+{
+    bt_at_avrcp_value_t config = {0};
+
+    RETURN_IF_ERROR(!atcmd_btavrcp_parse_value(type, params, &config) ||
+                    (config.value > 0x7f), ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTAVRCPVOL=0,64");
+    RETURN_IF_ERROR(!atcmd_btavrcp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                    "BTAVRCPVOL:FAIL");
+
+    atcmd_bt_avrcp_volume_send(&config);
+    atcmd_rspdata("BTAVRCPVOL:OK");
+    return ATCMD_OK;
+}
+
+int atcmd_btavrcplocalvol(int type, char *params)
+{
+    bt_at_avrcp_value_t config = {0};
+
+    RETURN_IF_ERROR(!atcmd_btavrcp_parse_value(type, params, &config) ||
+                    (config.value > 0x7f), ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTAVRCPLOCALVOL=0,64");
+    RETURN_IF_ERROR(!atcmd_btavrcp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                    "BTAVRCPLOCALVOL:FAIL");
+
+    atcmd_bt_avrcp_local_volume_send(&config);
+    atcmd_rspdata("BTAVRCPLOCALVOL:OK");
+    return ATCMD_OK;
+}
+
+int atcmd_btavrcpkey(int type, char *params)
+{
+    bt_at_avrcp_key_t config = {0};
+    int cnt;
+
+    if(type != ATCMD_EXEC)
+    {
+        return ATCMD_UNKNOWN;
+    }
+
+    cnt = my_sscanf(params, "%hhi%*[ ,]%hhi%*[ ,]%hhi%*[ ,]%hhi",
+                    &config.conidx, &config.key_type, &config.key_id, &config.key_value);
+    RETURN_IF_ERROR((cnt != 4) || (config.key_type > BT_AVRCP_KEY_PRESS_RELEASE),
+                    ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTAVRCPKEY=0,0,0x44,0");
+    RETURN_IF_ERROR(!atcmd_btavrcp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                    "BTAVRCPKEY:FAIL");
+
+    atcmd_bt_avrcp_key_send(&config);
+    atcmd_rspdata("BTAVRCPKEY:OK");
+    return ATCMD_OK;
+}
+
+int atcmd_btavrcpnotify(int type, char *params)
+{
+    bt_at_avrcp_value_t config = {0};
+
+    RETURN_IF_ERROR(!atcmd_btavrcp_parse_value(type, params, &config) ||
+                    (config.value < BT_AVRCP_NOTIFI_PLAYBACK_STATUS_CHANGED) ||
+                    (config.value > BT_AVRCP_NOTIFI_VOLUME_CHANGED),
+                    ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTAVRCPNOTIFY=0,0x0d");
+    RETURN_IF_ERROR(!atcmd_btavrcp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                    "BTAVRCPNOTIFY:FAIL");
+
+    atcmd_bt_avrcp_notify_send(&config);
+    atcmd_rspdata("BTAVRCPNOTIFY:OK");
+    return ATCMD_OK;
+}
+
+int atcmd_btavrcpplay(int type, char *params)
+{
+    bt_at_avrcp_value_t config = {0};
+
+    RETURN_IF_ERROR(!atcmd_btavrcp_parse_value(type, params, &config) ||
+                    ((config.value > BT_AVRCP_PLAYBACK_STATUS_REV_SEEK) &&
+                     (config.value != BT_AVRCP_PLAYBACK_STATUS_ERROR)),
+                    ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTAVRCPPLAY=0,1");
+    RETURN_IF_ERROR(!atcmd_btavrcp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                    "BTAVRCPPLAY:FAIL");
+
+    atcmd_bt_avrcp_play_status_send(&config);
+    atcmd_rspdata("BTAVRCPPLAY:OK");
+    return ATCMD_OK;
+}
+
+static int atcmd_btavrcp_key_command(int type, char *params, uint8_t key_id,
+                                     const char *name)
+{
+    bt_at_avrcp_key_t config = {0};
+    int cnt;
+
+    if(type != ATCMD_EXEC)
+    {
+        return ATCMD_UNKNOWN;
+    }
+
+    cnt = my_sscanf(params, "%hhi", &config.conidx);
+    RETURN_IF_ERROR(cnt != 1, ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTAVRCP%s=<conidx>", name);
+    RETURN_IF_ERROR(!atcmd_btavrcp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                    "BTAVRCP%s:FAIL", name);
+
+    /* A single press is auto-released by the AVRCP controller. */
+    config.key_type = BT_AVRCP_KEY_PRESS_SINGLE;
+    config.key_id = key_id;
+    config.key_value = 0;
+    atcmd_bt_avrcp_key_send(&config);
+    atcmd_rspdata("BTAVRCP%s:OK", name);
+    return ATCMD_OK;
+}
+
+int atcmd_btavrcpplaycmd(int type, char *params)
+{
+    return atcmd_btavrcp_key_command(type, params, BT_AVRCP_KEY_ID_PLAY, "PLAYCMD");
+}
+
+int atcmd_btavrcppausecmd(int type, char *params)
+{
+    return atcmd_btavrcp_key_command(type, params, BT_AVRCP_KEY_ID_PAUSE, "PAUSECMD");
+}
+
+int atcmd_btavrcpnextcmd(int type, char *params)
+{
+    return atcmd_btavrcp_key_command(type, params, BT_AVRCP_KEY_ID_FORWARD, "NEXTCMD");
+}
+
+int atcmd_btavrcpprevcmd(int type, char *params)
+{
+    return atcmd_btavrcp_key_command(type, params, BT_AVRCP_KEY_ID_BACKWARD, "PREVCMD");
+}
+
+int atcmd_btavrcpmeta(int type, char *params)
+{
+    bt_at_avrcp_value_t config = {0};
+
+    RETURN_IF_ERROR(!atcmd_btavrcp_parse_value(type, params, &config) ||
+                    (config.value < BT_AVRCP_META_GET_CAPABILITIES_INFO) ||
+                    (config.value > BT_AVRCP_META_GET_ELEMENT_ATTRIBUTE_INFO),
+                    ATCMD_ERR_PARAM_INVALID,
+                    "Invalid param\r\nexp: AT+BTAVRCPMETA=0,0x10");
+    RETURN_IF_ERROR(!atcmd_btavrcp_is_ready(config.conidx), ATCMD_ERR_UNSPECIF,
+                    "BTAVRCPMETA:FAIL");
+
+    atcmd_bt_avrcp_meta_send(&config);
+    atcmd_rspdata("BTAVRCPMETA:OK");
+    return ATCMD_OK;
+}
+#endif
+#endif
 
 int atcmd_bdaddr(int type, char *params)
 {
@@ -2132,6 +2819,7 @@ int atcmd_bdaddr(int type, char *params)
     else if (type == ATCMD_EXEC)
     {
         int cnt = 0;
+        uint8_t nvs_ret;
         if (params)
         {
             cnt = my_sscanf(params, "%hhx%*1[:]%hhx%*1[:]%hhx%*1[:]%hhx%*1[:]%hhx%*1[:]%hhx", &lc_bd_addr.addr[0],&lc_bd_addr.addr[1],
@@ -2140,39 +2828,148 @@ int atcmd_bdaddr(int type, char *params)
 
         RETURN_IF_ERROR(cnt<6, ATCMD_ERR_PARAM_INVALID, "Invalid param count\r\nexp: AT+BDADDR=11:22:33:78:9a:bc");
 
-        if(bt_stack_nvs_set(NVS_ID_BD_ADDRESS, GAP_BD_ADDR_LEN, lc_bd_addr.addr) ==  NVDS_OK)
+        atcmd_bt_set_bd_addr(lc_bd_addr.addr);
+
+        nvs_ret = bt_stack_nvs_set(NVS_ID_BD_ADDRESS, GAP_BD_ADDR_LEN, lc_bd_addr.addr);
+        if (nvs_ret != NVDS_OK)
         {
-            atcmd_bt_set_bd_addr(lc_bd_addr.addr);
+            uint8_t cur_addr[GAP_BD_ADDR_LEN];
+            uint8_t cur_len = GAP_BD_ADDR_LEN;
+            if ((bt_stack_nvs_get(NVS_ID_BD_ADDRESS, &cur_len, cur_addr) == NVDS_OK)
+                        && (cur_len == GAP_BD_ADDR_LEN)
+                        && (memcmp(cur_addr, lc_bd_addr.addr, GAP_BD_ADDR_LEN) == 0))
+            {
+                nvs_ret = NVDS_OK;
+            }
+        }
+
+        if (nvs_ret != NVDS_OK)
+        {
+            atcmd_rspdata("BDADDR: applied, save to nvs failed(%d)", nvs_ret);
+            return ATCMD_ERROR;
         }
 
         return ATCMD_OK;
     }
     else //ATCMD_QUERY
     {
-        struct out_bd_addr bd_addr;
+        bt_ctrl_rsp_t rsp;
 
-        #if(BT_EMB_PRESENT)
-#ifdef CFG_AMP_IPC
-        ld_bd_addr_get_api(&bd_addr);
-#else
-        ld_bd_addr_get(&bd_addr);
-#endif
+        if (LS_OK == BT_CTRL_GET(BT_AT_BT_GET_BD_ADDR_CMD, rsp))
+        {
+            atcmd_rspdata("BT MAC: %02x:%02x:%02x:%02x:%02x:%02x",
+                          rsp.u.bd_addr.bt.addr[0], rsp.u.bd_addr.bt.addr[1], rsp.u.bd_addr.bt.addr[2],
+                          rsp.u.bd_addr.bt.addr[3], rsp.u.bd_addr.bt.addr[4], rsp.u.bd_addr.bt.addr[5]);
 
-        atcmd_rspdata("BT MAC: %02x:%02x:%02x:%02x:%02x:%02x",
-                      bd_addr.addr[0], bd_addr.addr[1], bd_addr.addr[2],bd_addr.addr[3],bd_addr.addr[4],bd_addr.addr[5]);
-        #endif
-        #if(BLE_EMB_PRESENT)
-#ifdef CFG_AMP_IPC
-       llm_get_local_pub_addr_api(&bd_addr);
-#else
-       llm_get_local_pub_addr(bd_addr.addr);
-#endif 
+            atcmd_rspdata("BLE MAC: %02x:%02x:%02x:%02x:%02x:%02x",
+                          rsp.u.bd_addr.ble.addr[0], rsp.u.bd_addr.ble.addr[1], rsp.u.bd_addr.ble.addr[2],
+                          rsp.u.bd_addr.ble.addr[3], rsp.u.bd_addr.ble.addr[4], rsp.u.bd_addr.ble.addr[5]);
+        }
 
-        atcmd_rspdata("BLE MAC: %02x:%02x:%02x:%02x:%02x:%02x",
-                      bd_addr.addr[0], bd_addr.addr[1], bd_addr.addr[2],bd_addr.addr[3],bd_addr.addr[4],bd_addr.addr[5]);
-        #endif
         return ATCMD_OK;
 
+    }
+
+    return ATCMD_UNKNOWN;
+
+}
+
+
+int atcmd_btname(int type, char *params)
+{
+    if (type == ATCMD_PARAM)
+    {
+        return ATCMD_UNKNOWN;
+    }
+    else if (type == ATCMD_EXEC)
+    {
+        char *name;
+        uint32_t len;
+        uint8_t nvs_ret;
+
+        RETURN_IF_ERROR(params == NULL, ATCMD_ERR_PARAM_INVALID,
+                        "Invalid param count\r\nexp: AT+BTNAME=ARCS_DEMO,1");
+
+        name = params;
+        while (*name == ' ')
+        {
+            name++;
+        }
+
+        len = strlen(name);
+        RETURN_IF_ERROR(len == 0, ATCMD_ERR_PARAM_INVALID,
+                        "Invalid param\r\nexp: AT+BTNAME=ARCS_DEMO,1");
+        RETURN_IF_ERROR(len >= BT_AT_NAME_LEN, ATCMD_ERR_PARAM_INVALID,
+                        "Name too long, max %d", BT_AT_NAME_LEN - 1);
+
+        CLOGI("name    :%s", name);
+
+        atcmd_bt_set_name_send(name);
+
+        nvs_ret = bt_stack_nvs_set(NVS_ID_DEVICE_NAME, (uint8_t)(len + 1), (uint8_t *)name);
+        if (nvs_ret != NVDS_OK)
+        {
+            uint8_t cur_name[GAP_NAME_LEN];
+            uint8_t cur_len = (uint8_t)sizeof(cur_name);
+            if ((bt_stack_nvs_get(NVS_ID_DEVICE_NAME, &cur_len, cur_name) == NVDS_OK)
+                                && (cur_len == (uint8_t)(len+1))
+                                && (memcmp(cur_name, name, len+1) == 0))
+            {
+                nvs_ret = NVDS_OK;
+            }
+        }
+
+        if (nvs_ret != NVDS_OK)
+        {
+            atcmd_rspdata("BTNAME: applied, save to nvs failed(%d)", nvs_ret);
+            return ATCMD_ERROR;
+        }
+
+        return ATCMD_OK;
+    }
+    else //ATCMD_QUERY
+    {
+        bt_ctrl_rsp_t rsp;
+
+        if (LS_OK == BT_CTRL_GET(BT_AT_BT_GET_NAME_CMD, rsp))
+        {
+            atcmd_rspdata("BTNAME: %.*s", rsp.u.name.len, rsp.u.name.name);
+        }
+
+        return ATCMD_OK;
+    }
+
+    return ATCMD_UNKNOWN;
+}
+
+
+int atcmd_bttestmode(int type, char *params)
+{
+    if (type == ATCMD_PARAM)
+    {
+        return ATCMD_UNKNOWN;
+    }
+    else if (type == ATCMD_EXEC)
+    {
+        uint8_t mode = 0;
+        int cnt = 0;
+        if (params)
+        {
+            cnt = my_sscanf(params, "%hhi", &mode);
+        }
+
+        RETURN_IF_ERROR(cnt<1, ATCMD_ERR_PARAM_INVALID, "Invalid param count");
+
+        CLOGI("bt_test_mode = %d", mode);
+
+        atcmd_set_bt_testmode_send(mode);
+
+        return ATCMD_OK;
+    }
+    else //ATCMD_QUERY
+    {
+        //CLOGI("%s %d\n",__func__, __LINE__);
+        return ATCMD_UNKNOWN;
     }
 
     return ATCMD_UNKNOWN;
@@ -2240,7 +3037,8 @@ int atcmd_testtonestart(int type, char *params)
 
         CLOGI("channel:%d", channel);
         CLOGI("power  :%d", power);
-        #if BT_WIFI_COEX
+
+        #if defined(AT_TYPE_BT)
         atcmd_rf_test_tone_start_send(channel, power);
         #else
         atcmd_bt_not_support();
@@ -2272,12 +3070,11 @@ int atcmd_testtonestop(int type, char *params)
     }
     else if (type == ATCMD_EXEC)
     {
-        #if BT_WIFI_COEX
+        #if defined(AT_TYPE_BT)
         atcmd_rf_test_tone_stop_send();
         #else
         atcmd_bt_not_support();
         #endif
-
         return ATCMD_OK;
     }
     else //ATCMD_QUERY
@@ -2289,7 +3086,6 @@ int atcmd_testtonestop(int type, char *params)
     return ATCMD_UNKNOWN;
 
 }
-
 
 int atcmd_bthcimode(int type, char *params)
 {
@@ -2366,6 +3162,43 @@ int atcmd_bt_set_event_filter(int type, char *params)
 
 }
 
+int atcmd_bt_set_task_priority(int type, char *params)
+{
+    if (type == ATCMD_PARAM)
+    {
+        return ATCMD_UNKNOWN;
+    }
+    else if (type == ATCMD_EXEC)
+    {
+        int core = 0;
+        int task_id = 0;
+        int priority = 0;
+        int cnt = 0;
+
+        if (params)
+        {
+            cnt = my_sscanf(params, "%i%*[ ,]%i%*[ ,]%i", &core, &task_id, &priority);
+        }
+
+        RETURN_IF_ERROR(cnt < 3, ATCMD_ERR_PARAM_INVALID, "Invalid param count");
+
+        CLOGI("set task priority: core=%d task_id=%d priority=%d", core, task_id, priority);
+
+        if (app_bt_set_task_priority((uint8_t)core, (btos_task_id)task_id, (btos_prio)priority) != 0)
+        {
+            return ATCMD_ERROR;
+        }
+
+        return ATCMD_OK;
+    }
+    else //ATCMD_QUERY
+    {
+        return ATCMD_UNKNOWN;
+    }
+
+    return ATCMD_UNKNOWN;
+}
+
 
 int bt_event_cb(void *arg, event_module_t event_module,
                   int event_id, void *event_data)
@@ -2428,13 +3261,14 @@ int bt_event_cb(void *arg, event_module_t event_module,
         break;
         case EVENT_BLE_DISCOVERY:
         break;
+        case EVENT_BT_NON_SIGNAL_END:
         case EVENT_BLE_NON_SIGNAL_END:
             ble_non_signal_end_param = (event_ble_non_signal_end_param_t*)event_data;
             ///put le end recv packet number in em, EM_BLE_WPAL_OFFSET = 0x0584
             // ble test mode only
             //*(uint16_t*)(lsip_get_em_base_addr() + 0x0584) = ble_non_signal_end_param->nb_pkt_recv;
             *(uint16_t*)(0x200c0000 + 0x0584) = ble_non_signal_end_param->nb_pkt_recv;
-            CLOG("nb_pkt_recv:%d\n", ble_non_signal_end_param->nb_pkt_recv);
+            CLOG("[DTM] test end, nb_pkt_recv: %d\n", ble_non_signal_end_param->nb_pkt_recv);
         break;
         case EVENT_BT_CONNECTED:
         break;
@@ -2458,8 +3292,6 @@ int bt_event_cb(void *arg, event_module_t event_module,
         break;
         case EVENT_BT_SCAN:
         break;
-        case EVENT_BT_NON_SIGNAL_END:
-        break;
         case EVENT_BT_NON_SIGNAL_RX_GET_DATA:
             bt_get_rx_data_param = (event_bt_non_signal_get_rx_data_param_t*)event_data;
             CLOG("total_packet:%d, error_packet:%d, total_bit:%d, error_bit:%d\n", bt_get_rx_data_param->total_packet, bt_get_rx_data_param->error_packet, bt_get_rx_data_param->total_bit, bt_get_rx_data_param->error_bit);
@@ -2471,7 +3303,7 @@ int bt_event_cb(void *arg, event_module_t event_module,
 
     return LS_OK;
 }
-
+#ifndef MFG_RAM_TEST
 /** There are 4 kinds of AT cmd
 *  (1) AT+<x>=?      (ATCMD_PARAM)  at cmd to get all configurable parameters range
 *  (2) AT+<x>?       (ATCMD_QUERY)  at cmd to get informations
@@ -2480,11 +3312,12 @@ int bt_event_cb(void *arg, event_module_t event_module,
 **/
 const atcmd_item_t atcmd_bt_table[] =
 {
-    #if (BLE_EMB_PRESENT)
+    #if (BLE_HOST_PRESENT) && !defined(WCN_TYPE_BT_SINGLE) //(BLE_EMB_PRESENT)
     // bt controller
     {atcmd_bleinit,      "AT+BLEINIT",    "init ble env\r\n"
                        "AT+BLEINIT=<init>\r\n"},
-    {atcmd_blename,      "AT+BLENAME",    "set ble device name\r\n"
+    {atcmd_blename,      "AT+BLENAME",    "read or write ble device name\r\n"
+                       "AT+BLENAME?, read ble device name\r\n"
                        "AT+BLENAME=<device_name>\r\n"},
     {atcmd_blescanparam, "AT+BLESCANPARAM",    "set ble scan para\r\n"
                        "AT+BLESCANPARAM=<scan_type>, <filter_policy>, <scan_interval>, <scan_window>\r\n"
@@ -2533,7 +3366,7 @@ const atcmd_item_t atcmd_bt_table[] =
                        "1: ADDR_RAND /*Random BD address*/\r\n"
                        "2: ADDR_RPA_OR_PUBLIC\r\n"
                        "3: ADDR_RPA_OR_RAND\r\n"
-                       "<timeout>: Connect time(ms), hex string\r\n"},
+                       "<timeout>: supervision timeout, 0x000A-0x0C80 (10 ms units)\r\n"},
     {atcmd_bleconnupdate, "AT+BLECONNUPDATE",    "set ble con update\r\n"
                        "AT+BLECONNUPDATE=<conn_index>,<min_interval>,<max_interval>,<latency>,<timeout>\r\n"
                        "<conn_index>:index of BLE connection, range[0~10]\r\n"
@@ -2562,11 +3395,8 @@ const atcmd_item_t atcmd_bt_table[] =
                        "AT+BLEKEYREPLY=<conn_index>,<key>\r\n"
                        "<conn_index>: index of BLE connection, range: [0~10]\r\n"
                        "<key>: pairing key"},
-    {atcmd_bleencdev,    "AT+BLEENCDEV?",    "ble enc dev\r\n"},
-    {atcmd_blebtencclear,  "AT+BLEBTENCCLEAR",  "ble enc clear\r\n"
-                       "AT+BLEBTENCCLEAR=<type>,<address>\r\n"
-                       "<type>: type 7b0:0,clear ble,7b0:1 \r\n"
-                       "<address>: if set to 0, clear all paired devices\r\n"},
+    {atcmd_blepairedlist, "AT+BLEPAIREDLIST", "query/delete BLE paired devices\r\n"
+                       "AT+BLEPAIREDLIST? | =AA:BB:CC:DD:EE:FF | =all\r\n"},
     {atcmd_blenonsignaltx, "AT+BLENONSIGNALTX",    "ble non signal tx\r\n"
                          "AT+BLENONSIGNALTX=<tx_channel>,<data_len>,<pkt_payl>,<phy>,<fhss>\r\n"
                          "<tx_channel>: tx channel,   range: 0x00~0x27\r\n"
@@ -2594,16 +3424,21 @@ const atcmd_item_t atcmd_bt_table[] =
     {atcmd_blenonsignalend,"AT+BLENONSIGNALEND",    "ble non signal test end\r\n"
                          "rsp is: <nb_pkt_recv>"},
     // bt host
-    {atcmd_hbtopen,      "AT+BTOPEN",    "bt open \r\n"
-                         "AT+BTOPEN=<mode>\r\n"},
-    {atcmd_hbtclose,     "AT+BTCLOSE",     "bt close \r\n"
-                         "AT+BTCLOSE=<mode>\r\n"},
     {atcmd_hbleadvstart,   "AT+ADVSTART",    "host adv start \r\n"
                          "AT+ADVSTART=<mode>\r\n"},
     {atcmd_hbleadvstop,    "AT+ADVSTOP",     "host adv stop \r\n"
                          "rsp is: <status>"},
+    #endif // (BLE_HOST_PRESENT) && !defined(WCN_TYPE_BT_SINGLE)
+    // atcmd_hbtopen / atcmd_hbtclose are classic-BT host commands — keep in both_single.
+    {atcmd_hbtopen,      "AT+BTOPEN",    "bt open \r\n"
+                         "AT+BTOPEN=<mode>\r\n"},
+    #if BT_STACK_PRESENT
+    {atcmd_btpairedlist, "AT+BTPAIREDLIST", "query/delete Classic paired devices\r\n"
+                       "AT+BTPAIREDLIST? | =AA:BB:CC:DD:EE:FF | =all\r\n"},
     #endif
-    #if (BT_EMB_PRESENT)
+    {atcmd_hbtclose,     "AT+BTCLOSE",     "bt close \r\n"
+                         "AT+BTCLOSE=<mode>\r\n"},
+    #if (1) //(BT_EMB_PRESENT)
     {atcmd_btinquiry,      "AT+BTINQUIRY",    "bt inquiry\r\n"
                          "AT+BTINQUIRY=<lap>,<inq_len>,<nb_rsp>\r\n"
                          "rsp is: +BTINQUIRY: <addr>,<class_of_dev>,<page_scan_req_mode>,<clk_offset>\r\n"
@@ -2632,6 +3467,77 @@ const atcmd_item_t atcmd_bt_table[] =
     {atcmd_btdisconn,      "AT+BTDISCONN",    "bt connection disconnect\r\n"
                          "AT+BTDISCONN=<addr_type>, <addr>\r\n"
                          "eg: AT+BTDISCONN=0, 18B905DE97CA\r\n"},
+#if BT_MUSIC_SOURCE_SEND_DUMMY
+    {atcmd_btmusicdummystart, "AT+BTMUSICDUMMYSTART", "bt music dummy start\r\n"
+                         "AT+BTMUSICDUMMYSTART\r\n"},
+    {atcmd_btmusicdummystop, "AT+BTMUSICDUMMYSTOP", "bt music dummy stop\r\n"
+                         "AT+BTMUSICDUMMYSTOP\r\n"},
+#endif
+#if BT_HFP_CALL_SOURCE_DUMMY
+    {atcmd_bthfpdummyring, "AT+BTHFPDUMMYRING", "bt hfp dummy ring\r\n"
+                         "AT+BTHFPDUMMYRING\r\n"},
+    {atcmd_bthfpdummyanswer, "AT+BTHFPDUMMYANSWER", "bt hfp dummy answer\r\n"
+                         "AT+BTHFPDUMMYANSWER\r\n"},
+    {atcmd_bthfpdummyhangup, "AT+BTHFPDUMMYHANGUP", "bt hfp dummy hangup\r\n"
+                         "AT+BTHFPDUMMYHANGUP\r\n"},
+#endif
+#if BT_STACK_PRESENT && BT_CALL_PRESENT
+    {atcmd_bthfpcallin,   "AT+BTHFPCALLIN", "hfp incoming call indication\r\n"
+                         "AT+BTHFPCALLIN=<conidx>,<call_idx>\r\n"},
+    {atcmd_bthfpcallstart,"AT+BTHFPCALLSTART", "hfp call active/start\r\n"
+                         "AT+BTHFPCALLSTART=<conidx>,<call_idx>\r\n"},
+    {atcmd_bthfpcallend,  "AT+BTHFPCALLEND", "hfp call end/release\r\n"
+                         "AT+BTHFPCALLEND=<conidx>,<call_idx>\r\n"},
+    {atcmd_bthfpring,     "AT+BTHFPRING", "hfp local ring start/stop\r\n"
+                         "AT+BTHFPRING=<enable:0|1>\r\n"},
+    {atcmd_bthfpsco,      "AT+BTHFPSCO", "hfp sco open/close\r\n"
+                         "AT+BTHFPSCO=<conidx>,<enable:0|1>,<codec_or_reason>\r\n"},
+    {atcmd_bthfpcodec,    "AT+BTHFPCODEC", "hfp set codec\r\n"
+                         "AT+BTHFPCODEC=<conidx>,<codec:0-auto|1-cvsd|2-msbc|3-sco>\r\n"},
+    {atcmd_bthfpdtmf,     "AT+BTHFPDTMF", "hfp send dtmf\r\n"
+                         "AT+BTHFPDTMF=<conidx>,<code:0-9|19=*|20=#>\r\n"},
+    {atcmd_bthfpvr,       "AT+BTHFPVR", "hfp voice recognition\r\n"
+                         "AT+BTHFPVR=<conidx>,<enable:0|1>\r\n"},
+    {atcmd_bthfpchld,     "AT+BTHFPCHLD", "hfp chld command\r\n"
+                         "AT+BTHFPCHLD=<conidx>,<chld>\r\n"},
+    {atcmd_bthfpnrec,     "AT+BTHFPNREC", "hfp nrec command\r\n"
+                         "AT+BTHFPNREC=<conidx>,<enable:0|1>\r\n"},
+    {atcmd_bthfpvol,      "AT+BTHFPVOL", "set hfp speaker gain\r\n"
+                         "AT+BTHFPVOL=<conidx>,<volume:0-15>\r\n"},
+    {atcmd_bthfpvolup,    "AT+BTHFPVOLUP", "increase hfp speaker gain\r\n"
+                         "AT+BTHFPVOLUP=<conidx>\r\n"},
+    {atcmd_bthfpvoldown,  "AT+BTHFPVOLDOWN", "decrease hfp speaker gain\r\n"
+                         "AT+BTHFPVOLDOWN=<conidx>\r\n"},
+#endif
+#if BT_STACK_PRESENT && BT_MUSIC_PRESENT
+    {atcmd_btavdtpflowctrl, "AT+BTAVDTPFLOWCTRL", "test-only force AVDTP RX hold state\r\n"
+                         "AT+BTAVDTPFLOWCTRL=<conidx>,<hold:0|1>\r\n"
+                         "hold=1: hold ACL RX, hold=0: release manual hold\r\n"
+                         "automatic buffer-limit hold remains active; DONE status: 0 success, 1 failure\r\n"},
+    {atcmd_btavrcpcap,     "AT+BTAVRCPCAP", "read cached peer AVRCP capabilities\r\n"
+                         "AT+BTAVRCPCAP=<conidx>\r\n"
+                         "abs_vol: 0 unknown, 1 supported, 2 unsupported\r\n"},
+    {atcmd_btavrcpvol,     "AT+BTAVRCPVOL", "send SetAbsoluteVolume to peer Target\r\n"
+                         "AT+BTAVRCPVOL=<conidx>,<volume:0-127>\r\n"},
+    {atcmd_btavrcplocalvol,"AT+BTAVRCPLOCALVOL", "change local Target volume\r\n"
+                         "AT+BTAVRCPLOCALVOL=<conidx>,<volume:0-127>\r\n"},
+    {atcmd_btavrcpkey,     "AT+BTAVRCPKEY", "send AVRCP passthrough/vendor key\r\n"
+                         "AT+BTAVRCPKEY=<conidx>,<type:0-2>,<key_id>,<key_value>\r\n"},
+    {atcmd_btavrcpnotify,  "AT+BTAVRCPNOTIFY", "register AVRCP notification\r\n"
+                         "AT+BTAVRCPNOTIFY=<conidx>,<event_id:1-13>\r\n"},
+    {atcmd_btavrcpplay,    "AT+BTAVRCPPLAY", "set local Target playback status\r\n"
+                         "AT+BTAVRCPPLAY=<conidx>,<status:0-4|255>\r\n"},
+    {atcmd_btavrcpplaycmd, "AT+BTAVRCPPLAYCMD", "send AVRCP Play key\r\n"
+                         "AT+BTAVRCPPLAYCMD=<conidx>\r\n"},
+    {atcmd_btavrcppausecmd, "AT+BTAVRCPPAUSECMD", "send AVRCP Pause key\r\n"
+                         "AT+BTAVRCPPAUSECMD=<conidx>\r\n"},
+    {atcmd_btavrcpnextcmd, "AT+BTAVRCPNEXTCMD", "send AVRCP Next Track key\r\n"
+                         "AT+BTAVRCPNEXTCMD=<conidx>\r\n"},
+    {atcmd_btavrcpprevcmd, "AT+BTAVRCPPREVCMD", "send AVRCP Previous Track key\r\n"
+                         "AT+BTAVRCPPREVCMD=<conidx>\r\n"},
+    {atcmd_btavrcpmeta,    "AT+BTAVRCPMETA", "send AVRCP metadata request\r\n"
+                         "AT+BTAVRCPMETA=<conidx>,<info_id:0x10-0x12>\r\n"},
+#endif
     {atcmd_btnonsignaltx,  "AT+BTNONSIGNALTX",    "bt non signal tx\r\n"
                          "AT+BTNONSIGNALTX=<pkt_type>,<pkt_len>,<packet_period>,<pattern>,<tx_ch>,<tx_power>,<tx_value>\r\n"
                          "<pkt_type>\r\n"
@@ -2680,6 +3586,14 @@ const atcmd_item_t atcmd_bt_table[] =
     {atcmd_bdaddr,         "AT+BDADDR",     "read or write bd addr \r\n"
                            "AT+BDADDR?, read bd addr\r\n"
                            "AT+BDADDR=<bd_addr>, write bd addr"},
+    {atcmd_btname,         "AT+BTNAME",     "read or write bt local name\r\n"
+                           "AT+BTNAME?, read bt local name\r\n"
+                           "AT+BTNAME=<name>, write bt local name\r\n"
+                           "<name>: classic local name, max 31 chars\r\n"
+                           "exp: AT+BTNAME=ARCS_DEMO"},
+    {atcmd_bttestmode,     "AT+BTTESTMODE",  "set bt test mode\r\n"
+                           "AT+BTTESTMODE=<mode>, 0 exit test mode 1 enter test mode\r\n"
+                           "exp: AT+BTTESTMODE=1"},
     // switch bt hci hci mode
     {atcmd_bthcimode,  "AT+BTHCIMODE",    "bt hci test mode\r\n"},
     // set event filter
@@ -2689,8 +3603,48 @@ const atcmd_item_t atcmd_bt_table[] =
                          "0 clear all filters\r\n"
                          "1 inquiry result\r\n"
                          "2 connection setup\r\n"},
+    {atcmd_bt_set_task_priority, "AT+BTSETPRIORITY",  "bt set btos task priority\r\n"
+                         "AT+BTSETPRIORITY=<core>,<task_id>,<priority>\r\n"
+                         "<core>: 0=local 1=peer(CP->AP controller)\r\n"
+                         "<task_id>: btos task id, 1=APP 2=BT 3=AUD 4=AUD_PRO\r\n"
+                         "<priority>: 0 restore default, 1~max-1 set priority\r\n"},
 };
-
+#else
+const atcmd_item_t atcmd_bt_table[] =
+{
+    {atcmd_blenonsignaltx, "AT+BLENONSIGNALTX",    "ble non signal tx\r\n"
+                         "AT+BLENONSIGNALTX=<tx_channel>,<data_len>,<pkt_payl>,<phy>,<fhss>\r\n"
+                         "<tx_channel>: tx channel,   range: 0x00~0x27\r\n"
+                         "<data_len>: tx data length, range: 0x00~0xFF\r\n"
+                         "<pkt_payl>:\r\n"
+                         "0x00 PRBS9 sequence\r\n"
+                         "0x01 Repeated 11110000\r\n"
+                         "0x02 Repeated 10101010\r\n"
+                         "0x03 PRBS15 sequence\r\n"
+                         "0x04 Repeated 11111111\r\n"
+                         "0x05 Repeated 00000000\r\n"
+                         "0x06 Repeated 00001111\r\n"
+                         "0x07 Repeated 01010101\r\n"
+                         "0x08 inifinite mode\r\n"
+                         "<phy>: 1: 1M 2: 2M 3: coded\r\n"
+                         "<fhss>:\r\n"
+                         "0x01 fhss hopping suppoorted\r\n"
+                         "0x00 fhss hopping not supported\r\n"},
+    {atcmd_blenonsignalrx, "AT+BLENONSIGNALRX",    "ble non signal rx\r\n"
+                         "AT+BLENONSIGNALRX=<rx_channel>,<phy>,<mod_idx>,<infinite_rx_mode>\r\n"
+                         "<rx_channel>: rx channel,   range: 0x00~0x27\r\n"
+                         "<phy>: 1: 1M 2: 2M 3: coded\r\n"
+                         "<mod_idx>: 0: standard 1: stable\r\n"
+                         "<infinite_rx_mode>: 1: inifinate rx mode 0: normal rx mode\r\n"},
+    {atcmd_blenonsignalend,"AT+BLENONSIGNALEND",    "ble non signal test end\r\n"
+                         "rsp is: <nb_pkt_recv>"},
+    {atcmd_txpower,        "AT+TXPOWER", "rf set tx power\r\n"
+                           "AT+TXPOWER=<power>"},
+    {atcmd_bdaddr,         "AT+BDADDR",     "read or write bd addr \r\n"
+                           "AT+BDADDR?, read bd addr\r\n"
+                           "AT+BDADDR=<bd_addr>, write bd addr"},
+};
+#endif
 void atcmd_bt_register(void)
 {
     atcmd_entry_add_table(atcmd_bt_table, sizeof(atcmd_bt_table)/sizeof(atcmd_item_t));
@@ -2698,7 +3652,9 @@ void atcmd_bt_register(void)
 #ifdef CFG_AMP_IPC
     //hci_event_notify_reg_api(ls_event_post);
 #else
+    #if defined(MFG_RAM_TEST) || defined(MFG_RF_TEST)
     hci_event_notify_reg(ls_event_post);
+    #endif
 #endif
 
 }

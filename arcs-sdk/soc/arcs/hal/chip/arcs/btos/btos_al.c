@@ -392,6 +392,26 @@ void btos_priority_set(btos_task_handle handle, btos_prio priority)
     vTaskPrioritySet(handle, priority);
 }
 
+btos_task_handle btos_get_task_handle_by_id(btos_task_id task_id)
+{
+    if(task_id >= OS_TASK_ID_TOTAL)
+    {
+        return NULL;
+    }
+
+    return (btos_task_handle)btos_list[task_id].task_handle;
+}
+
+btos_prio btos_get_default_priority(btos_task_id task_id)
+{
+    if(task_id >= OS_TASK_ID_TOTAL)
+    {
+        return 0;
+    }
+
+    return btos_list[task_id].stack_prio;
+}
+
 int btos_get_time(uint32_t *sec, uint32_t *usec)
 {
     TickType_t tickCount;
@@ -419,7 +439,9 @@ TimerHandle_t btos_timer_creat(timer_type_t timer_type, uint32_t milli_seconds, 
     
     TimerHandle_t timer_id;
     timer_id = xTimerCreate(NULL, pdMS_TO_TICKS(milli_seconds), timer_type, 0, (TimerCallbackFunction_t)(call_back_func));
-    xTimerStart(timer_id, 0);
+    if (timer_id != NULL) {
+        xTimerStart(timer_id, 0);
+    }
     return timer_id;
 }
 

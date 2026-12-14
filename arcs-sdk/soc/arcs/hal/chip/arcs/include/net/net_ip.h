@@ -162,6 +162,10 @@ int ls_dhcps_start(int vif_idx);
  */
 int ls_dhcps_stop(void);
 
+#if LWIP_IPV6
+int ls_ip6_address_obtained(int vif_idx);
+#endif
+
 /// @}
 
 #endif // _NET_IP_H_

@@ -231,7 +231,7 @@ int32_t HAL_PMU_InterruptDisable(void* res);
   * RESET_CAUSE_WDT_RESET               (1<<17)
   * RESET_CAUSE_LOCKUP_RESET            (1<<18)
   */
-int32_t HAL_PMU_GetSysResetCause(void* res);
+pmu_rstsrc_t HAL_PMU_GetSysResetCause(void);
 
 /**
   * @brief add description.
@@ -356,7 +356,7 @@ void HAL_PMU_DisableWakeUpPin(void *res,uint32_t WakeUpPinx);
   * @brief add description.
   * @return None
   */
-void HAL_PMU_EnterHoldMode(void* res, uint8_t SLEEPEntry);
+void HAL_PMU_EnterHoldMode(uint8_t SLEEPEntry);
 
 /* Pmu enter sleep preconfig */
 /**

@@ -33,6 +33,11 @@ void *lisa_mem_align_alloc(uint32_t align,uint32_t size)
 	return ptr;
 }
 
+void *lisa_mem_align_try_alloc(uint32_t align, uint32_t size)
+{
+	return psram_malloc_align(align, size);
+}
+
 
 /**
  * @brief 释放指针指向的堆上已分配内存区域

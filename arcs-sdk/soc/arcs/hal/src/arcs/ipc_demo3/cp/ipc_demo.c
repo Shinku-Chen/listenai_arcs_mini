@@ -221,7 +221,7 @@ int main(void)
 
     logInit(SHELL_UART0, SHELL_UART0_BAUDRATE);
     ic_lock_init();
-    ipc_slave_init();
+    ipc_link_init();
 
     rtos_task_create(app_init_task, "app_init_task",
             APP_INIT_TASK, 512, NULL, configMAX_PRIORITIES-1, NULL);

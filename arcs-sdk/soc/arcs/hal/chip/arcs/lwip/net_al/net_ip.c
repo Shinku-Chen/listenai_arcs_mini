@@ -28,12 +28,16 @@
 #include "net_al.h"
 #include "net_ip.h"
 #include "dhcps.h"
+#if LWIP_IPV6
+#include "lwip/dhcp6.h"
+#endif
 
 static uint32_t stop_dhcpc = 0;
 
 // DHCP status callback
 static net_dhcp_status_cb_t g_dhcp_status_cb = NULL;
 static void *g_dhcp_status_cb_arg = NULL;
+static uint32_t net_ip4_obtained = 0;
 
 /**
  ******************************************************************************
@@ -113,6 +117,49 @@ int ls_get_ip(int vif_idx, struct ip_addr_cfg *cfg)
     return LS_OK;
 }
 
+#if LWIP_IPV6
+int net_ip6_address_obtained(net_if_t *net_if)
+{
+    int i;
+
+    for (i = 0; i < LWIP_IPV6_NUM_ADDRESSES; i++)
+    {
+        if ((ip6_addr_isglobal(netif_ip6_addr(net_if, i)) || ip6_addr_isuniquelocal(netif_ip6_addr(net_if, i)))
+            && netif_ip6_addr_state(net_if, i) == IP6_ADDR_PREFERRED)
+        {
+            return i;
+        }
+    }
+
+    return -1;
+}
+
+void net_clear_ipv6(net_if_t *net_if)
+{
+    int i;
+
+    for (i = 0; i < LWIP_IPV6_NUM_ADDRESSES; i++)
+    {
+        //ip6_addr_set_zone(netif_ip6_addr(net_if, i));
+        if (!ip6_addr_islinklocal(netif_ip6_addr(net_if, i)))
+            netif_ip6_addr_set_state(net_if, i, IP6_ADDR_INVALID);
+    }
+}
+
+int ls_ip6_address_obtained(int vif_idx)
+{
+    net_if_t *net_if;
+
+    if (vif_idx >= WLIF_IDX_MAX)
+        return LS_NET_IP_ERR_VIFIDX;
+
+    net_if = net_if_get(vif_idx);
+    if (!net_if)
+        return LS_NET_IP_ERR_NONETIF;
+
+    return net_ip6_address_obtained(net_if);
+}
+#endif
 void ls_netif_status_callback_handler(struct netif *netif)
 {
     struct ip_addr_cfg cfg = {0};
@@ -142,10 +189,18 @@ void ls_netif_status_callback_handler(struct netif *netif)
         return;
     }
 
+#if CONFIG_LWIP_DHCP_AUTO_DEFAULT_NETIF
     netif_set_default(netif);
+#endif
 
     net_if_get_ip(netif, &(cfg.ipv4.addr), &(cfg.ipv4.mask), &(cfg.ipv4.gw));
     net_get_dns(&cfg.ipv4.dns);
+
+    if (!net_ip4_obtained)
+    {
+        net_ip4_obtained = 1;
+        netif_set_default(netif);
+    }
 
     ls_event_post(EVENT_WIFI, EVENT_WIFI_GOT_IP, NULL, 0, LS_NEVER_TIMEOUT, 0);
 
@@ -179,6 +234,7 @@ int net_dhcpc_start(int vif_idx)
     int ret = LS_OK;
     uint32_t start_ms =0, to_ms = 15000;
     struct ip_addr_cfg cfg = {0};
+    net_ip4_obtained = 0;
 
     if (vif_idx >= WLIF_IDX_MAX)
     {
@@ -316,6 +372,10 @@ int ls_dhcpc_stop(int vif_idx)
     stop_dhcp(net_if);
     net_if_set_ip(net_if, 0, 0, 0);
     stop_dhcpc = 1;
+    net_ip4_obtained = 0;
+#if LWIP_IPV6
+    dhcp6_disable(net_if);
+#endif
 
 err_out:
     CLOGI("vif[%d] dhcp stop %d\r\n", vif_idx, ret);

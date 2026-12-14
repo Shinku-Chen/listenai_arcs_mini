@@ -83,6 +83,8 @@ rsource "chip/arcs/bt_hal/Kconfig"
 rsource "modules/profiles/Kconfig"
 rsource "modules/audio/Kconfig"
 rsource "modules/codec/Kconfig"
-rsource "modules/segger_rtt/Kconfig"
+# SEGGER RTT 的 Kconfig 已上移至主仓库 modules/segger_rtt/Kconfig。
+# 保留源码但不再 source，避免与主仓库那份重复定义同名符号。
+# rsource "modules/segger_rtt/Kconfig"
 
 endmenu

@@ -33,6 +33,12 @@ enum {
     RF_TXIQ_PWR_RANGE_HIGH,
 };
 
+enum {
+    RF_TXDC_PWR_RANGE_ALL = 0,
+    RF_TXDC_PWR_RANGE_HIGH,
+    RF_TXDC_PWR_RANGE_LOW,
+};
+
 #define RF_TXIQ_LOW_PWR_MAX_DBM    6
 #define RF_TXIQ_MID_PWR_MAX_DBM    10
 #define RF_TXIQ_HIGH_PWR_MIN_DBM   11
@@ -85,6 +91,9 @@ typedef const struct rf_cali_ops {
     int8_t (*txdpd_remap_pred)(void);
     int8_t (*txdpd_init)(uint8_t fb_delay);
     int8_t (*txdcdpd_toggle_mixen)(uint8_t en);
+    int8_t (*txdc_tx_init)(int8_t pwr_level);
+    int8_t (*txdc_tx_measure)(int32_t *dc_i, int32_t *dc_q);
+    int8_t (*txdc_tx_deinit)(void);
     int8_t (*txdpd_adjust_gain)(int8_t pwr_delta);
     int8_t (*txdpd_measure)(int8_t pwr_idx);
     int8_t (*txdpd_deinit)(void);
@@ -149,7 +158,7 @@ int ls_rf_cali_redo(int8_t ppa_cap);
 
 extern int32_t ls_rf_cali_probe(rf_cali_runtime *do_rfcali, void *params);
 extern int32_t ls_rf_cali_proc(void);
-#if defined(MFG_RF_TEST)
+#if defined(MFG_RF_TEST) || ((RFCALI_WF_EN == 1) || (RFCALI_BT_EN == 1))
 extern int8_t rf_cali_txiq(int8_t pwr_level);
 #endif
 extern void set_sc_i(uint8_t mode, uint8_t sc_i);
@@ -178,11 +187,5 @@ extern uint8_t _scali[], _ecali[];
 //#define DPD_LUNA 1
 #define DPD_LUNA_DEBUG 0
 #define DPD_TS_DEBUG 0
-#define LUNA_VECTOR_ADDR 0x200A0000
-#define LUNA_VECTOR_SIZE 0x10000
-#define LUNA_VECTOR_QUAD_SIZE 0x4000
-#define LUNA_TEMP32_ADDR 0x2009C010
-#define LUNA_TEMP64_ADDR 0x2009C018
-#define LUNA_AMPSIG_ADDR 0x2009C020
 
 #endif

@@ -1,44 +1,7 @@
-/**
- ****************************************************************************************
- *
- * @file bt_call_hal.h
- *
- * @brief Header file - BT STACK INTERFACE.
- *
- * Copyright (C) ListenAI 2020-2099
- *
- *
- ****************************************************************************************
- */
-
+/* Compatibility wrapper for the renamed Classic call API header. */
 #ifndef BT_CALL_HAL_H_
 #define BT_CALL_HAL_H_
 
-/*
- * INCLUDE FILES
- ****************************************************************************************
- */
-#include "os_task_init.h"
-#include "bt_hfp.h"
-/*
- * DEFINES
- ****************************************************************************************
- */
+#include "bt_classic_call_api.h"
 
-/*
- * ENUMERATIONS
- ****************************************************************************************
- */
-
-
-/*
- * GLOBAL VARIABLE DECLARATIONS
- ****************************************************************************************
- */
-void bt_stack_hfp_enable(bt_hfp_cfg_t *cfg);
-uint8_t bt_stack_hfp_send_start(uint8_t conidx, uint8_t codec);
-void bt_stack_hfp_send_stop(uint8_t conidx, uint8_t status);
-void bt_stack_hfp_send_data(uint8_t conidx, uint8_t pkt_sta, uint16_t len, uint8_t *data);
-
-/// @} BT STACK
-#endif // BT_CALL_HAL_H_
+#endif /* BT_CALL_HAL_H_ */

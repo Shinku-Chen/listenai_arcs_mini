@@ -32,7 +32,7 @@
 #include "bt_stack_cfg.h"
 #include "bt_stack_hal.h"
 
-#if !defined(CFG_AMP_IPC_SLAVE)
+#if !defined(CFG_AMP_IPC_WIFI_HOST)
 
 #if BT_STACK_PRESENT
 #include "bt_a2dp.h"

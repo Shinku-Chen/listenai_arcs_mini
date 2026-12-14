@@ -6,10 +6,13 @@ if(CONFIG_ARCS_HAL_WCND)
     listenai_add_linker_section(FILE ${CMAKE_CURRENT_SOURCE_DIR}/wcnd-rodata.ld SLOT ROM SORT_KEY "20-hal")
 
     if (CONFIG_WIFI AND CONFIG_BT_DUAL)
-        listenai_compile_definitions(WCN_TYPE=both)
+        if(CONFIG_BT_CLASSIC_ONLY_LIB)
+            listenai_compile_definitions(WCN_TYPE=both_single WCN_TYPE_BT_SINGLE=1)
+        else()
+            listenai_compile_definitions(WCN_TYPE=both WCN_TYPE_BT_DUAL=1)
+        endif()
         listenai_compile_definitions(RFCALI_BT_EN=1 WCN_TYPE_BT=1)
         listenai_compile_definitions(RFCALI_WF_EN=1 WCN_TYPE_WF=1)
-        listenai_compile_definitions(WCN_TYPE_BT_DUAL=1)
         listenai_compile_definitions(BT_WIFI_COEX=1) # 启用蓝牙相关的接口和AT指令功能
     elseif(CONFIG_WIFI AND CONFIG_BLE)
         listenai_compile_definitions(WCN_TYPE=both)
@@ -19,11 +22,14 @@ if(CONFIG_ARCS_HAL_WCND)
     elseif (CONFIG_WIFI)
         listenai_compile_definitions(WCN_TYPE=wf)
         listenai_compile_definitions(RFCALI_WF_EN=1 WCN_TYPE_WF=1)
-    elseif (CONFIG_BLE)
-        listenai_compile_definitions(WCN_TYPE=bt)
+    elseif (CONFIG_BLE OR CONFIG_BT_DUAL)
+        if(CONFIG_BT_CLASSIC_ONLY_LIB)
+            listenai_compile_definitions(WCN_TYPE=bt_single WCN_TYPE_BT_SINGLE=1)
+        else()
+            listenai_compile_definitions(WCN_TYPE=bt)
+        endif()
         listenai_compile_definitions(RFCALI_BT_EN=1 WCN_TYPE_BT=1)
         listenai_compile_definitions(RFCALI_WF_EN=1)
-        listenai_compile_definitions(BT_WIFI_COEX=1) # 启用蓝牙相关的接口和AT指令功能
     endif()
 
     if (CONFIG_WIFI_LWIP_SAME_CORE)
@@ -37,6 +43,7 @@ if(CONFIG_ARCS_HAL_WCND)
             ${CMAKE_CURRENT_SOURCE_DIR}/bt_drv/bt_drv_ext_cfg.c
             ${CMAKE_CURRENT_SOURCE_DIR}/bt_drv/bt_drv_if.c
             ${CMAKE_CURRENT_SOURCE_DIR}/bt_drv/bt_drv_rf_api.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/bt_drv/bt_drv_txpwr_adapt.c
             ${CMAKE_CURRENT_SOURCE_DIR}/bt_drv/bt_drv.c
             ${CMAKE_CURRENT_SOURCE_DIR}/bt_drv/bt_glb_int.c
             ${CMAKE_CURRENT_SOURCE_DIR}/bt_drv/bt_nvs_configure.c

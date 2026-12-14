@@ -597,7 +597,7 @@ static void
 dhcp_timeout(struct netif *netif)
 {
   struct dhcp *dhcp = netif_dhcp_data(netif);
-  u8_t tries_num = 5;
+  u8_t tries_num = 13;
 
   LWIP_DEBUGF(DHCP_DEBUG | LWIP_DBG_TRACE, ("dhcp_timeout()\n"));
   /* back-off period has passed, or server selection timed out */
@@ -766,9 +766,61 @@ dhcp_handle_ack(struct netif *netif, struct dhcp_msg *msg_in)
   for (n = 0; (n < LWIP_DHCP_PROVIDE_DNS_SERVERS) && dhcp_option_given(dhcp, DHCP_OPTION_IDX_DNS_SERVER + n); n++) {
     ip_addr_t dns_addr;
     ip_addr_set_ip4_u32_val(dns_addr, lwip_htonl(dhcp_get_option_value(dhcp, DHCP_OPTION_IDX_DNS_SERVER + n)));
-    dns_setserver(n, &dns_addr);
+    ip_addr_copy(dhcp->dns_servers[n], dns_addr);
+  }
+  /* A renewal without DNS options retains the lease DNS. If options are
+   * supplied, discard any unused secondary server from the previous ACK. */
+  if (n != 0) {
+    for (; n < LWIP_DHCP_MAX_DNS_SERVERS; n++) {
+      ip_addr_set_zero(&dhcp->dns_servers[n]);
+    }
+    /* NetDev owns the resolver in uplink mode. A standby ACK (including
+     * a same-address renewal) must only update that interface's lease. */
+    if (!LWIP_NETDEV_UPLINK_ROUTE || netif == netif_default) {
+      for (n = 0; n < DNS_MAX_SERVERS; n++) {
+        dns_setserver(n, dhcp_get_dns_server(netif, n));
+      }
+    }
   }
 #endif /* LWIP_DHCP_PROVIDE_DNS_SERVERS */
+}
+
+const ip_addr_t *
+dhcp_get_dns_server(const struct netif *netif, u8_t index)
+{
+#if LWIP_DNS && LWIP_DHCP_MAX_DNS_SERVERS
+  const struct dhcp *dhcp = netif != NULL ? netif_dhcp_data(netif) : NULL;
+  if (dhcp != NULL && index < LWIP_DHCP_MAX_DNS_SERVERS) {
+    return &dhcp->dns_servers[index];
+  }
+#else
+  LWIP_UNUSED_ARG(netif);
+  LWIP_UNUSED_ARG(index);
+#endif
+  return NULL;
+}
+
+/**
+ * Apply the selected uplink's current lease DNS on the lwIP core.
+ * Return zero for an inactive interface or one without a valid DHCP lease,
+ * so the caller can retain its separately configured static DNS.
+ */
+u8_t
+dhcp_apply_dns_servers(const struct netif *netif)
+{
+  LWIP_ASSERT_CORE_LOCKED();
+#if LWIP_DHCP_PROVIDE_DNS_SERVERS
+  if ((netif != NULL) && (netif == netif_default) && dhcp_supplied_address(netif)) {
+    u8_t n;
+    for (n = 0; n < DNS_MAX_SERVERS; n++) {
+      dns_setserver(n, dhcp_get_dns_server(netif, n));
+    }
+    return 1;
+  }
+#else
+  LWIP_UNUSED_ARG(netif);
+#endif
+  return 0;
 }
 
 /**

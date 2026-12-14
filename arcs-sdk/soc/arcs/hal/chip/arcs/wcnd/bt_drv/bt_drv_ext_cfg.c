@@ -16,6 +16,10 @@
  * DEFINES
  *****************************************************************************************
  */
+
+extern uint8_t bt_power_offset_en;
+extern int8_t  bt_power_offset[3];
+
         
 #define APB_MODEM_RSSI_BUG_WORKAROUND           (1) //modem rssi bug workaround
     
@@ -25,6 +29,7 @@
 #define CHANGE_MIDDLE_FREQ                		(1)
 #define DUMP_DATA_FUNC_EN                       (1)
 #define BR_EDR_MODEM_BUG                        (1)
+#define BT_TX_PWR_TABLE_SWITCH                  (BT_TXPWR_ADAPT_EN) // BR/EDR power profile vs BLE default table
 
 
 #if (APB_CONFIG_EN)
@@ -405,12 +410,47 @@ void modem_edr_set_deltapower4gfsk()
 }
 
 #endif
+#if defined(MFG_RF_TEST)
+void bt_apply_power_for_chan_nonsignal(uint8_t is_bt, uint8_t chan)
+{
+    uint8_t chan1 = 25, chan2 = 50;  // 2427, 2453
+    if (!bt_power_offset_en)
+        return;
+    if (!is_bt)
+    {
+        chan1 = 13;  // 2428
+        chan2 = 26;  // 2452
+    }
+
+    if (chan < chan1 && bt_power_offset[0])
+        RFIF_P->REG_TX_LOGIC3.bit.REG_RF_TX_PPA_GAIN_BT_7 = bt_power_offset[0];
+    else if (chan >= chan1 && chan < chan2 && bt_power_offset[1])
+        RFIF_P->REG_TX_LOGIC3.bit.REG_RF_TX_PPA_GAIN_BT_7 = bt_power_offset[1];
+    else if (chan >= chan2 && bt_power_offset[2])
+        RFIF_P->REG_TX_LOGIC3.bit.REG_RF_TX_PPA_GAIN_BT_7 = bt_power_offset[2];
+}
+#endif
+__attribute__ ((section (".ramcode"))) void bt_apply_power_for_chan(void)
+{
+    uint8_t chan1 = 25, chan2 = 50;  // 2427, 2453
+    if (!bt_power_offset_en)
+        return;
+
+    if (BT_CNTL_P->REG_BT_CTRL_CHANNEL_RATE.bit.CHANNEL < chan1 && bt_power_offset[0])
+        RFIF_P->REG_TX_LOGIC3.bit.REG_RF_TX_PPA_GAIN_BT_7 = bt_power_offset[0];
+    else if (BT_CNTL_P->REG_BT_CTRL_CHANNEL_RATE.bit.CHANNEL >= chan1 && BT_CNTL_P->REG_BT_CTRL_CHANNEL_RATE.bit.CHANNEL < chan2 && bt_power_offset[1])
+        RFIF_P->REG_TX_LOGIC3.bit.REG_RF_TX_PPA_GAIN_BT_7 = bt_power_offset[1];
+    else if (BT_CNTL_P->REG_BT_CTRL_CHANNEL_RATE.bit.CHANNEL >= chan2 && bt_power_offset[2])
+        RFIF_P->REG_TX_LOGIC3.bit.REG_RF_TX_PPA_GAIN_BT_7 = bt_power_offset[2];
+}
 
  __attribute__ ((section (".ramcode"))) void trx_en_isr()
 {
     //GPIO_SET_OUTPUT(0, 20, 1);
     uint8_t stat = BT_CNTL_P->REG_BT_CTRL_INT_ISR.all & 0x0f;
     BT_CNTL_P->REG_BT_CTRL_INT_CLR.all = stat;
+
+    bt_apply_power_for_chan();
 
     #if (CHANGE_MIDDLE_FREQ)
     trx_en_change_mid_freq(stat);
@@ -419,6 +459,10 @@ void modem_edr_set_deltapower4gfsk()
 
     #if (BR_EDR_MODEM_BUG)
     trx_en_br_edr_modem_bug(stat);
+    #endif
+
+    #if (BT_TX_PWR_TABLE_SWITCH)
+    trx_en_tx_pwr_table_select(stat);
     #endif
 
     #if (RF_MAX2830_SUPPORT)
@@ -440,8 +484,8 @@ void modem_edr_set_deltapower4gfsk()
  __attribute__ ((section (".ramcode"))) void txrx_int_enable()
 {
     register_ISR(IRQ_BTTXRXEN_VECTOR, trx_en_isr, NULL);
-    enable_IRQ(IRQ_BTTXRXEN_VECTOR);
 
+    // Clear the source and configure the mask before unmasking the ECLIC IRQ.
     BT_CNTL_P->REG_BT_CTRL_INT_CLR.all     = 0x1f;
     BT_CNTL_P->REG_BT_CTRL_INT_MASK.all = 0x0;
 
@@ -460,11 +504,30 @@ void modem_edr_set_deltapower4gfsk()
     BT_CNTL_P->REG_BT_CTRL_INT_MASK.bit.TXEN_ON_MASK =1;
     #endif
 
+    #if (BT_TX_PWR_TABLE_SWITCH)
+    BT_CNTL_P->REG_BT_CTRL_INT_MASK.bit.TXEN_ON_MASK =1;
+    #endif
+
     #if (CHANGE_MIDDLE_FREQ)
     BT_CNTL_P->REG_BT_CTRL_INT_MASK.bit.RXEN_ON_MASK =1;
     #endif
 
+    enable_IRQ(IRQ_BTTXRXEN_VECTOR);
+
     return;
+}
+
+// Mask the TX/RX enable interrupt at the ECLIC during BT shutdown.
+void txrx_int_disable(void)
+{
+    disable_IRQ(IRQ_BTTXRXEN_VECTOR);
+    clear_IRQ(IRQ_BTTXRXEN_VECTOR);
+}
+
+// Clear a TX/RX enable interrupt left pending at the ECLIC.
+void txrx_int_clear(void)
+{
+    clear_IRQ(IRQ_BTTXRXEN_VECTOR);
 }
 
  void extra_cfg()

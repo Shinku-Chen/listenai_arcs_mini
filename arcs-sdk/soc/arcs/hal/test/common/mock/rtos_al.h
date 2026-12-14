@@ -22,6 +22,8 @@ void rtos_semaphore_wait(rtos_semaphore sem, int timeout_ms);
 int rtos_mutex_create(rtos_mutex *mutex);
 void rtos_mutex_lock(rtos_mutex mutex);
 void rtos_mutex_unlock(rtos_mutex mutex);
+uint32_t rtos_protect(void);
+void rtos_unprotect(uint32_t protect);
 
 void *rtos_malloc(size_t size);
 void rtos_free(void *ptr);

@@ -217,7 +217,7 @@ int main(void)
 #endif
     logInit(SHELL_UART0, SHELL_UART0_BAUDRATE);
     ic_lock_init();
-    ipc_slave_init(NULL);
+    ipc_link_init();
     shell_init(cli_shell_process);
 
 #if CFG_NVS

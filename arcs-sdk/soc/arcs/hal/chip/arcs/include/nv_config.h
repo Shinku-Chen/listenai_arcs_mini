@@ -21,13 +21,23 @@
 #define NV_MAGIC_PATTERN    0x55aa0bf4
 #define NV_MAGIC_PATTERN2   0x22ff0ce5
 #define NV_MAGIC_USR_TRIG1  0x11223344
-#ifndef FLASH_NOR_OTP_NV_BASE_ADDR
-#define FLASH_NOR_OTP_NV_BASE_ADDR (CMN_FLASH_REGION + 0x200000)
-#endif
 #ifndef FLASH_WF_MFG_CONF_BASE_ADDR
 #define FLASH_WF_MFG_CONF_BASE_ADDR 0
 #endif
+#ifndef FLASH_WF_MFG_CONF_SIZE
+#define FLASH_WF_MFG_CONF_SIZE 4096
+#endif
 #define FLASH_OTP_NV_LENGTH   512
+#define NV_SELF_CALI_FLASH_PAGE_SIZE 256U
+/*
+ * Offset of the RF selfcali NV config inside the wf mfg conf partition when
+ * USE_FLASH_OTP == 0. The fixzone (mac/power offset...) occupies
+ * [0, FLASH_OTP_NV_LENGTH); the selfcali cfg starts at this offset and spans
+ * sizeof(ls_nv_selfcali_cfg_t) bytes. Must be a multiple of the 256B flash
+ * page size so a page-granularity erase never touches the fixzone sharing
+ * the same 4KB sector.
+ */
+#define NV_SELF_CALI_NV_OFFSET 1024
 #define NV_FIXZONE_MAC_ADDR_LEN 6
 #define NV_FIXZONE_WF_PPA_GAIN_DIM 19
 
@@ -58,6 +68,7 @@
 #define XO24M_CAP_DIM                  1
 #define EFUSE_NV_SLOT0_ADDR    64
 #define EFUSE_NV_SLOT1_ADDR    68
+#define EFUSE_NV_SLOT2_ADDR    72
 
 #ifndef WIFI_RF_SET_GOLDEN
 #define WIFI_RF_SET_GOLDEN              0
@@ -80,6 +91,16 @@
 #ifndef RSSI_OFFSET_OFDM_GOLDEN_VAL
 #define RSSI_OFFSET_OFDM_GOLDEN_VAL     0
 #endif
+#ifndef BT_PWR_OFFSET_LOW_GOLDEN_VAL
+#define BT_PWR_OFFSET_LOW_GOLDEN_VAL       0
+#endif
+#ifndef BT_PWR_OFFSET_MID_GOLDEN_VAL
+#define BT_PWR_OFFSET_MID_GOLDEN_VAL       0
+#endif
+#ifndef BT_PWR_OFFSET_HIGH_GOLDEN_VAL
+#define BT_PWR_OFFSET_HIGH_GOLDEN_VAL      0
+#endif
+
 #ifndef MAC2STR
 #define MAC2STR(a) (a)[0], (a)[1], (a)[2], (a)[3], (a)[4], (a)[5]
 #define MACSTR "%02x:%02x:%02x:%02x:%02x:%02x"
@@ -160,6 +181,11 @@ enum {
     NV_FIXZONE_TAG_BT_MAC,
     NV_FIXZONE_TAG_BT_POWER_OFFSET,
     NV_FIXZONE_TAG_BT_TARGET_POWER,
+    /* Runtime override of RF temperature compensation tables.
+     * Payload: { uint8_t rows; uint8_t reserved; int8_t data[rows][2]; }
+     * rows must equal the compiled table row count for the current board. */
+    NV_FIXZONE_TAG_TEMP_REG_MAP,
+    NV_FIXZONE_TAG_TEMP_REG_BT_MAP,
     NV_FIXZONE_TAG_REG_OVERRIDE = 0xFFFE,
 };
 
@@ -241,10 +267,17 @@ typedef struct {
     ls_nv_selfcali_body_t  bdy;
 } ls_nv_selfcali_cfg_t;
 
+_Static_assert((NV_SELF_CALI_NV_OFFSET % NV_SELF_CALI_FLASH_PAGE_SIZE) == 0,
+    "selfcali NV offset must be flash-page aligned");
+_Static_assert(sizeof(ls_nv_selfcali_cfg_t) <= FLASH_OTP_NV_LENGTH,
+    "selfcali NV image exceeds reserved space");
+_Static_assert(NV_SELF_CALI_NV_OFFSET >= FLASH_OTP_NV_LENGTH,
+    "selfcali NV overlaps fixzone");
+
 extern int8_t ls_nv_fixzone_valid_flag;
 extern ls_nv_fixzone_efuse_t nv_efuse_cfg_env;
 extern const efuse_cfg_t mfg_efuse_cfg_tb[];
-extern int8_t wf_power_offset_fake_reg[3];
+extern int8_t wf_power_offset_reg[3];
 extern int8_t nv_efuse_read_mac(uint8_t *mac_addr);
 extern int8_t nv_efuse_sync_mac(uint8_t *mac_addr);
 extern int8_t nv_efuse_burn_mac(void);
@@ -256,8 +289,16 @@ extern int8_t nv_fixzone_get_wf_mac(uint8_t *mac_addr);
 extern int8_t nv_fixzone_get_bt_mac(uint8_t *mac_addr);
 extern int8_t nv_fixzone_load_rf_config(void);
 extern int8_t nv_reset_rf_config(void);
-extern int8_t nv_selfcali_erase_otp(void);
-extern int8_t nv_selfcali_get_otp_flag(uint32_t *flag);
+
+/*
+ * Get the flash address holding the RF selfcali NV config when
+ * USE_FLASH_OTP == 0: wf_conf_base_addr + NV_SELF_CALI_NV_OFFSET.
+ * Returns 0 and fills *addr on success, -1 when the partition configuration
+ * cannot contain the complete selfcali image. Always compiled (the mrpc wifi
+ * client/server reference it regardless of RF_SELF_CALI_FROM_NV); the body
+ * guards the actual logic on RF_SELF_CALI_FROM_NV.
+ */
+int8_t nv_selfcali_nv_addr_get(uint32_t *addr);
 
 uint32_t nv_get_wf_mfg_conf_base_addr(void);
 /* To set wifi factory partition address for wifi rf parameter configuration */

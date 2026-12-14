@@ -1,0 +1,8 @@
+.vscode
+.history
+build
+output
+*.log
+*.o
+*.d
+third-party

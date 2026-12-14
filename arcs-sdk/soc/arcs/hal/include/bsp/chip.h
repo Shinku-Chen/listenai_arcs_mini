@@ -31,6 +31,10 @@
 #include "jupiter_ap.h"
 #elif (CHIP == venusa)
 #include "venusa_ap.h"
+#elif (CHIP == spica)
+#include "spica_ap.h"
+#elif (CHIP == nebulaa)
+#include "nebulaa.h"
 #endif
 
 #endif /* INCLUDE_CHIP_H_ */

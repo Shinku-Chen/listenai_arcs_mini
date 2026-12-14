@@ -121,7 +121,7 @@ extern const bt_gap_cb_t bt_stack_classic_gap_cb;
  ****************************************************************************************
  */
 
-#if !defined(CFG_AMP_IPC_SLAVE)
+#if !defined(CFG_AMP_IPC_WIFI_HOST)
 
 void bt_stack_gen_addr(ble_gap_cfg_t *bt_cfg)
 {

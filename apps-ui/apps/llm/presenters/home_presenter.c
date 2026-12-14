@@ -67,6 +67,7 @@ static void model_voice_on_disconnected(void *arg);
 static void model_voice_on_tts_player_playing(void *arg);
 static void model_voice_on_tts_player_stoped(void *arg);
 static void model_voice_on_tts_player_error(void *arg);
+static void home_tts_subtitle_on_playing(struct home_nav_scr_data *scr_data);
 static void model_voice_on_image_rec(void *arg);
 static void model_voice_on_image_rec_failed(void *arg);
 static void model_voice_on_info_show(void *arg);
@@ -1452,6 +1453,7 @@ static void model_voice_on_tts_player_playing(void *arg)
         home_restore_session_emoji(scr_data, 1);
         LISA_UI_LOGI("voice photo: result TTS started, show speaking status");
         lisa_ui_llm_primary_set_status_text(scr_data->view, _("speaking"));
+        home_tts_subtitle_on_playing(scr_data);
         standby_text_timer_update(scr_data);
         return;
     }
@@ -1463,6 +1465,7 @@ static void model_voice_on_tts_player_playing(void *arg)
 
     home_restore_session_emoji(scr_data, 1);
     lisa_ui_llm_primary_set_status_text(scr_data->view, _("speaking"));
+    home_tts_subtitle_on_playing(scr_data);
 
     standby_text_timer_update(scr_data);
 }
@@ -2144,9 +2147,33 @@ void home_camera_preview_cancel_for_wakeup(struct home_nav_scr_data *scr_data)
     model_voice_on_start(scr_data);
 }
 
+static bool home_tts_audio_output_started(const struct home_nav_scr_data *scr_data)
+{
+	uint32_t position_ms = 0;
+
+	if (!scr_data || (!scr_data->speaking && !model_voice_tts_is_playing())) {
+		return false;
+	}
+	if (model_voice_tts_position_get(&position_ms) == 0) {
+		return position_ms > 0U;
+	}
+	return true;
+}
+
 static void tts_text_try_show_next(struct home_nav_scr_data *scr_data)
 {
 	if (scr_data->finished || scr_data->tts_text_mode == TTS_TEXT_MODE_TIMELINE) return;
+	if (!scr_data->speaking && !model_voice_tts_is_playing()) return;
+	if (scr_data->tts_text_displayed == 0 && !home_tts_audio_output_started(scr_data)) {
+		if (scr_data->tts_text_timer == NULL) {
+			scr_data->tts_text_timer = lv_timer_create(tts_text_timer_cb,
+								   TTS_TIMELINE_POLL_MS, scr_data);
+			if (scr_data->tts_text_timer) {
+				lv_timer_set_repeat_count(scr_data->tts_text_timer, 1);
+			}
+		}
+		return;
+	}
 
 	int start = scr_data->tts_text_displayed;
 	int avail = scr_data->tts_text_len - start;
@@ -2270,6 +2297,9 @@ static void tts_timeline_timer_cb(lv_timer_t *timer)
 	}
 
 	scr_data->tts_timeline_position_failures = 0;
+	if (scr_data->tts_timeline_displayed < 0 && position_ms == 0U) {
+		return;
+	}
 	for (uint16_t i = 0; i < scr_data->tts_timeline_count; i++) {
 		if (position_ms < scr_data->tts_timeline[i].start_ms) {
 			break;
@@ -2322,6 +2352,36 @@ static void tts_timeline_start_timer(struct home_nav_scr_data *scr_data)
 
 	scr_data->tts_text_timer = lv_timer_create(tts_timeline_timer_cb,
 						   TTS_TIMELINE_POLL_MS, scr_data);
+}
+
+static void home_tts_subtitle_on_playing(struct home_nav_scr_data *scr_data)
+{
+	if (!scr_data || scr_data->finished || !scr_data->view ||
+	    scr_data->tts_text_mode == TTS_TEXT_MODE_INTERRUPTED) {
+		return;
+	}
+
+	if (scr_data->tts_text_mode == TTS_TEXT_MODE_TIMELINE) {
+		if (scr_data->tts_timeline_count > 0 &&
+		    scr_data->tts_timeline_displayed < 0 &&
+		    home_tts_audio_output_started(scr_data)) {
+			home_tts_timeline_entry_t *entry = &scr_data->tts_timeline[0];
+			lisa_ui_llm_primary_set_content_text(
+				scr_data->view, scr_data->tts_text_buf + entry->text_offset);
+			scr_data->tts_timeline_displayed = 0;
+			LISA_UI_LOGI("TTS timeline deferred entry displayed on playing: "
+			             "index=0 text_len=%u count=%u",
+			             (unsigned)entry->text_len,
+			             (unsigned)scr_data->tts_timeline_count);
+		}
+		tts_timeline_start_timer(scr_data);
+		return;
+	}
+
+	if (scr_data->tts_text_timer == NULL &&
+	    scr_data->tts_text_displayed < scr_data->tts_text_len) {
+		tts_text_try_show_next(scr_data);
+	}
 }
 
 static void model_voice_on_tts_text_start(void *arg)
@@ -2493,9 +2553,10 @@ static void model_voice_on_tts_timeline_update(const model_voice_tts_timeline_t 
 	             (unsigned)timeline->index, (unsigned)entry->start_ms,
 	             (unsigned)entry->end_ms, (unsigned)entry->text_len,
 	             (unsigned)scr_data->tts_timeline_count);
-	if (scr_data->tts_timeline_displayed < 0) {
-		/* Do not wait for the first 40 ms timer tick.  The audio stream can
-		 * already be playing by the time the timeline response arrives. */
+	if (scr_data->tts_timeline_displayed < 0 &&
+	    home_tts_audio_output_started(scr_data)) {
+		/* Do not wait for the first 40 ms timer tick once PCM playback has started.
+		 * If subtitles arrive before audio output starts, defer until position_ms > 0. */
 		lisa_ui_llm_primary_set_content_text(scr_data->view,
 		                                     scr_data->tts_text_buf + entry->text_offset);
 		scr_data->tts_timeline_displayed =

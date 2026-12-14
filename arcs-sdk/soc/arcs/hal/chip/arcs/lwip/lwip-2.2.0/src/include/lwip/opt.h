@@ -744,6 +744,15 @@
 #endif
 
 /**
+ * LWIP_NETDEV_UPLINK_ROUTE==1: ordinary IPv4 unicast follows the selected
+ * default uplink, while fixed source addresses retain their own interface.
+ * ARCS endpoint policy; DHCP and special destinations keep native routing.
+ */
+#ifndef LWIP_NETDEV_UPLINK_ROUTE
+#define LWIP_NETDEV_UPLINK_ROUTE         0
+#endif
+
+/**
  * IP_REASSEMBLY==1: Reassemble incoming fragmented IP packets. Note that
  * this option does not affect outgoing packet sizes, which can be controlled
  * via IP_FRAG.

@@ -41,9 +41,9 @@ struct ipc_echo
 #define IPC_TEST_MIN(a, b)            (((a) < (b)) ? (a) : (b))
 
 #ifdef IPC_MSG_SEGMENT
-#define IPC_TEST_MRPC_BUF_LEN         (IPC_TEST_MIN(IPC_MASTER_MSG_BUF_SIZE, IPC_SLAVE_MSG_BUF_SIZE) * IPC_MSG_SEGMENT_MAX)
+#define IPC_TEST_MRPC_BUF_LEN         (IPC_TEST_MIN(IPC_HART1_RX_MSG_BUF_SIZE, IPC_HART0_RX_MSG_BUF_SIZE) * IPC_MSG_SEGMENT_MAX)
 #else
-#define IPC_TEST_MRPC_BUF_LEN         IPC_TEST_MIN(IPC_MASTER_MSG_BUF_SIZE, IPC_SLAVE_MSG_BUF_SIZE)
+#define IPC_TEST_MRPC_BUF_LEN         IPC_TEST_MIN(IPC_HART1_RX_MSG_BUF_SIZE, IPC_HART0_RX_MSG_BUF_SIZE)
 #endif
 
 #define IPC_TEST_REQ_REMAIN_LEN       (IPC_TEST_MRPC_BUF_LEN - sizeof(struct mrpc_req_msg) - sizeof(struct ipc_ep *) - sizeof(struct ipc_echo))
@@ -62,9 +62,9 @@ struct cfg_ipc_echo_resp
     uint8_t data[IPC_TEST_DATA_LEN];
 };
 
-ls_err_t m2s_echo_req(struct ipc_ep *mrpc_ep, struct cfg_ipc_echo *echo_req, struct cfg_ipc_echo_resp *echo_resp);
-ls_err_t m2s_start_slave_test(struct ipc_ep *mrpc_ep, struct ipc_test_param *conf);
-ls_err_t m2s_stop_slave_test(struct ipc_ep *mrpc_ep);
-ls_err_t s2m_echo_req(struct ipc_ep *mrpc_ep, struct cfg_ipc_echo *echo_req, struct cfg_ipc_echo_resp *echo_resp);
+ls_err_t test_req_echo(struct ipc_ep *mrpc_ep, struct cfg_ipc_echo *echo_req, struct cfg_ipc_echo_resp *echo_resp);
+ls_err_t test_req_start_responder(struct ipc_ep *mrpc_ep, struct ipc_test_param *conf);
+ls_err_t test_req_stop_responder(struct ipc_ep *mrpc_ep);
+ls_err_t test_rsp_echo(struct ipc_ep *mrpc_ep, struct cfg_ipc_echo *echo_req, struct cfg_ipc_echo_resp *echo_resp);
 
 #endif

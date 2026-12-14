@@ -10,6 +10,7 @@
 #include <mbedtls/net_sockets.h>
 #include "lwip/sockets.h"
 #include <stdio.h>
+#include <stdint.h>
 // #include <fcntl.h>
 
 /**
@@ -91,6 +92,10 @@ int mbedtls_config_context(mbedtls_context *context, void *param, int verify);
 
 int mbedtls_handshake(mbedtls_context *context, mbedtls_sock* fd);
 
+/* HTTP 重连使用的客户端非阻塞接口，支持取消和总超时。 */
+int mbedtls_handshake_cancelable(mbedtls_context *context, mbedtls_sock *fd,
+		const volatile int *cancelled, uint32_t timeout_ms);
+
 int mbedtls_send(mbedtls_context *context,char *buf, int len);
 
 void mbedtls_set_recv_timeout(mbedtls_context *context, int timeout_ms);
@@ -100,6 +105,10 @@ int mbedtls_recv(mbedtls_context *context, char *buf, int len);
 int mbedtls_recv_pending(mbedtls_context *context);
 
 int mbedtls_connect(mbedtls_context *context, mbedtls_sock* fd, struct sockaddr *name, int namelen, char *hostname);
+
+int mbedtls_connect_cancelable(mbedtls_context *context, mbedtls_sock *fd,
+		struct sockaddr *name, int namelen, char *hostname,
+		const volatile int *cancelled, uint32_t timeout_ms);
 
 int mbedtls_accept(mbedtls_context *context, mbedtls_sock *local_fd, mbedtls_sock *remote_fd);
 

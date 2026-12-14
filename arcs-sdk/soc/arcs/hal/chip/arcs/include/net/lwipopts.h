@@ -35,17 +35,28 @@
 #include <stdint.h>
 #include "log_print.h"
 
+/* SAL descriptors are independent of the lwIP netconn pool. Use the libc
+ * bitmap in every translation unit so SAL fds above MEMP_NUM_NETCONN remain
+ * representable, without increasing the network connection pool. */
+#if defined(CONFIG_LISA_NET) && CONFIG_LISA_NET && \
+    defined(CONFIG_SAL_USING_POSIX) && CONFIG_SAL_USING_POSIX
+#include <sys/select.h>
+#endif
+
 #define lwip_printf CLOGV//tfp_printf
 #ifndef ASSERT_ERR
 #define ASSERT_ERR( x ) configASSERT( x )
 #endif
-uint16_t fhost_ip_chksum(const void *dataptr, int len);
+uint16_t net_ip_chksum(const void *dataptr, int len);
 
 #define LWIP_NETIF_API                1
 
 #define TCPIP_MBOX_SIZE               10
 #define TCPIP_THREAD_STACKSIZE        1024
-#define TCPIP_THREAD_PRIO             8
+#ifndef CONFIG_LWIP_TCPIP_THREAD_PRIO
+#define CONFIG_LWIP_TCPIP_THREAD_PRIO 8
+#endif
+#define TCPIP_THREAD_PRIO             CONFIG_LWIP_TCPIP_THREAD_PRIO
 
 #define DEFAULT_THREAD_STACKSIZE      1024
 #define DEFAULT_THREAD_PRIO           1
@@ -60,27 +71,16 @@ uint16_t fhost_ip_chksum(const void *dataptr, int len);
 #define LWIP_LOOPBACK_MAX_PBUFS       0
 
 #define LWIP_CHKSUM_ALGORITHM         3
-#if defined(CFG_AMP_IPC_TCPIP) && defined(CFG_AMP_IPC_MASTER)
-extern uint16_t net_ip_chksum(const void *dataptr, int len);
 #define LWIP_CHKSUM                   net_ip_chksum
 
+#if defined(CFG_AMP_IPC_MRPC_SERVER_LWIP)
 #define LWIP_FUNC_ATTR                 //__attribute__ ((section (".ramcode")))
 #define LWIP_FUNC_ATTR_                //__attribute__ ((section (".ramcode2")))
 #define LWIP_FUNC_ALIGN                __attribute__((aligned(32)))
-
-#elif defined(CONFIG_WIFI)
-#define LWIP_CHKSUM                   fhost_ip_chksum
-#define LWIP_FUNC_ATTR
-#define LWIP_FUNC_ATTR_
-#define LWIP_FUNC_ALIGN
-
 #else
-#define LWIP_CHKSUM                   net_ip_chksum
-
 #define LWIP_FUNC_ATTR
 #define LWIP_FUNC_ATTR_
 #define LWIP_FUNC_ALIGN
-
 #endif
 
 #ifndef CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT
@@ -169,6 +169,10 @@ extern uint16_t net_ip_chksum(const void *dataptr, int len);
 
 #define LWIP_HOOK_FILENAME            "lwiphooks.h"
 
+#ifdef CONFIG_LWIP_NETDEV_UPLINK_ROUTE
+#define LWIP_NETDEV_UPLINK_ROUTE CONFIG_LWIP_NETDEV_UPLINK_ROUTE
+#endif
+
 #define LWIP_RAW                      1
 #define LWIP_MULTICAST_TX_OPTIONS     1
 
@@ -179,6 +183,13 @@ extern uint16_t net_ip_chksum(const void *dataptr, int len);
 #define LWIP_DNS                      1
 #define LWIP_IGMP                     0
 #define LWIP_SO_RCVTIMEO              1
+/* lwIP retains TIME_WAIT PCBs for 2 * TCP_MSL (milliseconds). */
+#ifdef CONFIG_LWIP_TCP_TIME_WAIT_SECONDS
+#define TCP_MSL (CONFIG_LWIP_TCP_TIME_WAIT_SECONDS * 500UL)
+#endif
+#if defined(CONFIG_LWIP_SO_LINGER) && CONFIG_LWIP_SO_LINGER
+#define LWIP_SO_LINGER                1
+#endif
 #define LWIP_ACD                      0
 #define LWIP_DHCP_DOES_ACD_CHECK      0
 #define LWIP_NETIF_STATUS_CALLBACK    1
@@ -233,10 +244,10 @@ extern uint16_t net_ip_chksum(const void *dataptr, int len);
 #define DHCP_DEFINE_CUSTOM_TIMEOUTS     1
 #define DHCP_COARSE_TIMER_SECS          1
 #define DHCP_NEXT_TIMEOUT_THRESHOLD     (3)
-/* Since for embedded devices it's not that hard to miss a discover packet, so lower
- * the discover and request retry backoff time from (2,4,8,16,32,60,60)s to (500m,500m,1,2,2,2)s.
+/* Retry DHCP Discover/Request every 500 ms for the first 9 attempts,
+ * every 1 s for attempts 10-19, then every 2 s.
  */
-#define DHCP_REQUEST_BACKOFF_SEQUENCE(tries)   ((uint16_t)(((tries) < 5 ? ((tries) < 2 ? 2 : (1 << (tries - 1))) : 8) * 250))
+#define DHCP_REQUEST_BACKOFF_SEQUENCE(tries)   ((uint16_t)(((tries) < 20 ? ((tries) < 10 ? 2 : 4) : 8) * 250))
 
 /* Use custom DHCP timeout type to support longer lease times (with IDF coarse timer granularity)
  */

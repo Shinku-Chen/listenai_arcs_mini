@@ -315,7 +315,7 @@ SECTIONS
     PROVIDE( __ext_ram_start = . );
     . = . + __BT_HEAP_SIZE;
     PROVIDE( __ext_ram_end = . );
-#ifdef CFG_IPC_PRINT
+#ifdef CFG_AMP_IPC_PRINT_READER
     _ipc_dbg_start = .;
     . += _ipc_dbg_len;
     _ipc_dbg_end = .;

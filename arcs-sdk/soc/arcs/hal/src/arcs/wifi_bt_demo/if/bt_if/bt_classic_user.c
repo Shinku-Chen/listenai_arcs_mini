@@ -265,7 +265,7 @@ void bt_a2dp_source_send_cb(TimerHandle_t time_id)
 {
     //static uint32_t time1 = 0, time2 = 0, time3 = 0;
     bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
-    bt_stack_bt_send_a2dp_media_to_peer(peer_conidx, 4, sizeof(sbc_dummy_data), sbc_dummy_data);
+    bt_stack_a2dp_send_media_to_peer(peer_conidx, 4, sizeof(sbc_dummy_data), sbc_dummy_data);
     #if 1
     static uint32_t g_count = 0;
     g_count++;
@@ -552,6 +552,7 @@ void bt_stack_classic_disc_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason)
     gap_bdaddr_t peer = {0};
 
     stack_env->bt_classic_connected = 0;
+    stack_env->bt_init_connect = 0;
     stack_env->bt_classic_a2dp_connected = 0;
     stack_env->bt_classic_hfp_connected = 0;
 
@@ -574,6 +575,22 @@ void bt_stack_classic_disc_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason)
     else
     {
         bt_stack_if_close_discon(0);
+    }
+}
+
+void bt_stack_classic_gap_event_cmp(enum bt_gapc_operation operation, uint16_t status)
+{
+    uint8_t conidx = (uint8_t)((status >> 8) & 0x7f);
+    uint8_t result = (uint8_t)status;
+
+    if (operation == BT_GAPC_DISCONNECT)
+    {
+        if (result != BLE_GAP_ERR_NO_ERROR)
+        {
+            CLOGW("BT_CLOSE disconnect completion rejected,c:%u,status:0x%02x",
+                  conidx, result);
+            bt_stack_if_close_error(conidx, result);
+        }
     }
 }
 
@@ -759,9 +776,14 @@ static void a2dp_revoke_cmp(uint16_t status)
 
 static void a2dp_connect_cmp(uint8_t conidx, uint16_t status)
 {
-    CLOGI("a2dp connect cmp!,peer  media mtu:%d", app_a2dp_get_media_peer_mtu(conidx));
     bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
     static uint8_t error_cnt = 0;
+    CLOGI("a2dp connect cmp!,c:%u,status:0x%x,mtu:%u,acl:%u,open:%u,init:%u,hfp:%u,a2dp:%u,err:%u",
+          conidx, status,
+          app_a2dp_get_media_peer_mtu(conidx), stack_env->bt_classic_connected,
+          stack_env->bt_open, stack_env->bt_init_connect,
+          stack_env->bt_classic_hfp_connected, stack_env->bt_classic_a2dp_connected,
+          error_cnt);
     if(stack_env->bt_classic_connected && stack_env->bt_open == BT_STATE_OPENED)
     {
         if(status == 0)
@@ -1037,8 +1059,13 @@ static void hfp_connect_cmp(uint8_t conidx, uint8_t type, uint16_t status)
 {
     static uint8_t error_cnt = 0;
     bt_stack_if_env_tag_t *stack_env = bt_stack_if_get_env();
+    CLOGI("hfp connect cmp,c:%u,type:%u,status:0x%x,acl:%u,open:%u,init:%u,bond:%u,hfp:%u,a2dp:%u,err:%u",
+          conidx, type, status,
+          stack_env->bt_classic_connected, stack_env->bt_open,
+          stack_env->bt_init_connect, stack_env->bt_classic_bond,
+          stack_env->bt_classic_hfp_connected, stack_env->bt_classic_a2dp_connected,
+          error_cnt);
 
-    CLOGD("hfp connect cmp,conidx:%d,init:%d,type:%d,status:0x%x,err:%d", conidx, stack_env->bt_init_connect, type, status, error_cnt);
     
     if(stack_env->bt_classic_connected && stack_env->bt_open == BT_STATE_OPENED)
     {
@@ -1296,4 +1323,3 @@ static void hfp_call_ind(uint8_t conidx, uint8_t req_type, uint8_t call_type, ui
 #endif
 
 #endif
-

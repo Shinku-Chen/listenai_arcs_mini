@@ -272,8 +272,9 @@ int utils_cli_parse_ip4(char *str, uint32_t *ip, uint32_t *mask)
 static int cli_memdump(char *param)
 {
 #if CFG_MEMDUMP
-    CLI_LOG("uart dump begin, waiting to run script...\n");
-    memdump_process(MDUMP_PATH_UART);
+    /* Enter the UART memory-read daemon; the host selects RAM or flash reads. */
+    CLI_LOG("dump begin, waiting to run script...\n");
+    memdump_process(MDUMP_PATH_UART, 0, 0, 0, 0, 0, 0, 0, 0);
 
     return CLI_SUCCESS;
 #else
@@ -738,10 +739,37 @@ static int cli_light_sleep(char *params)
                     val = atoi(ptr);
                     if (val < PM_GPIO_PIN_MAX)
                     {
-                        sleep_config.wakeup_src_mask = 1 << PM_WAKEUP_GPIO;
+                        sleep_config.wakeup_src_mask |= 1 << PM_WAKEUP_GPIO;
                         sleep_config.gpio_mask = 1 << val;
                     }
                     break;
+                case ('t'):
+                    if (!(ptr = utils_next_token(&next)))
+                        return CLI_SHOW_USAGE;
+                    val = atoi(ptr);
+                    if ((val > PM_SLEEP_TIME_MIN)
+                        && (val <= (UINT32_MAX / 1000U)))
+                    {
+                        sleep_config.wakeup_src_mask |= 1 << PM_WAKEUP_TIMER;
+                        sleep_config.time_us = val * 1000U;
+                    }
+                    break;
+#ifdef CONFIG_PM_CALENDAR
+                case ('c'):
+                    if (!(ptr = utils_next_token(&next)))
+                        return CLI_SHOW_USAGE;
+                    {
+                        char *end;
+                        unsigned long rtc_time_s = strtoul(ptr, &end, 0);
+
+                        if ((ptr[0] == '-') || (end == ptr) || (*end != '\0')
+                            || (rtc_time_s == 0UL) || (rtc_time_s > UINT32_MAX))
+                            return CLI_SHOW_USAGE;
+                        sleep_config.rtc_time_s = (uint32_t)rtc_time_s;
+                    }
+                    sleep_config.wakeup_src_mask |= 1 << PM_WAKEUP_RTC;
+                    break;
+#endif
                 case ('l'):
                     if (!(ptr = utils_next_token(&next)))
                         return CLI_SHOW_USAGE;
@@ -759,13 +787,14 @@ static int cli_light_sleep(char *params)
         ptr = utils_next_token(&next);
     };
 
-    if (sleep_config.gpio_mask != 0)
-        if (level)
-            sleep_config.gpio_level = sleep_config.gpio_mask;
+    if ((sleep_config.gpio_mask != 0) && level)
+        sleep_config.gpio_level = sleep_config.gpio_mask;
 
-    pm_set_sleep_config(&sleep_config);
+    if (pm_set_sleep_config(&sleep_config) != 0)
+        return CLI_ERROR;
 END:
-    pm_set_config(&config);
+    if (pm_set_config(&config) != 0)
+        return CLI_ERROR;
 
     return CLI_SUCCESS;
 }
@@ -812,6 +841,33 @@ static int cli_ipc_dump(char *params)
 
     return 0;
 }
+
+#ifdef IPC_DEBUG
+static int cli_ipc_log(char *params)
+{
+    char *next = params;
+    char *token = utils_next_token(&next);
+    uint32_t lvl;
+
+    if (token != NULL) {
+        if ((token[0] >= '0') && (token[0] <= '9'))
+            lvl = strtoul(token, NULL, 0);
+        else {
+            for (lvl = IPC_LOG_NONE; lvl <= IPC_LOG_VERBOSE; lvl++)
+                if (!strcmp(token, ipc_log_level_name(lvl)))
+                    break;
+        }
+        if (lvl > IPC_LOG_VERBOSE)
+            return CLI_SHOW_USAGE;
+        ipc_log_level_set(lvl);
+    }
+    lvl = ipc_log_level_get();
+    CLI_LOG("ipc log level %u (%s), built up to %u (%s)\n",
+             lvl, ipc_log_level_name(lvl),
+             (uint32_t)IPC_LOG_LEVEL_MAX, ipc_log_level_name(IPC_LOG_LEVEL_MAX));
+    return CLI_SUCCESS;
+}
+#endif
 
 #ifdef CFG_AMP_IPC_BUS_DEMO
 int32_t ipc_bus_demo_ping(uint32_t value);
@@ -918,7 +974,8 @@ int cli_ipc_test(char *params)
     return CLI_SUCCESS;
 }
 
-int cli_ipc_slave_test(char *params)
+#ifdef CFG_IPC_TEST_INITIATOR
+int cli_ipc_responder_test(char *params)
 {
     char *token, *next = params;
     struct ipc_test_param param = {0};
@@ -955,17 +1012,18 @@ int cli_ipc_slave_test(char *params)
             }
         } while((token = utils_next_token(&next)));
 
-        ipc_test_start_slave(&param);
+        ipc_test_start_responder(&param);
     }
     else
     {
-        ipc_test_stop_slave();
+        ipc_test_stop_responder();
     }
 
     return CLI_SUCCESS;
 }
 #endif
-#ifdef CFG_IPC_PRINT_READER
+#endif
+#ifdef CFG_AMP_IPC_PRINT_READER
 extern void ipc_dbg_enable(int32_t enable);
 int cli_ipc_dbg(char *params)
 {
@@ -985,7 +1043,6 @@ int cli_ipc_dbg(char *params)
 
     return CLI_SUCCESS;
 }
-#endif
 #endif
 static int cli_help(char *params)
 {
@@ -1019,8 +1076,17 @@ static int wifi_cli_mfg(char *params)
 }
 #endif
 
+#if defined(MFG_RAM_TEST) || defined(MFG_RF_TEST)
+extern void rf_if_reset(void);
+static int cli_rf_reset(char *params)
+{
+    rf_if_reset();
+    return CLI_SUCCESS;
+}
+#endif
+
 #if defined(RF_SELF_CALI_WRITE_TO_NV) || defined(RF_SELF_CALI_FROM_NV)
-static int8_t flash_if_erase_otp(void)
+static int8_t cli_flash_if_erase_otp(void)
 {
     int8_t ret = 0;
     off_t offset = 0;
@@ -1035,9 +1101,19 @@ static int8_t flash_if_erase_otp(void)
 #if USE_FLASH_OTP == 1
     ret = flash_if_security_erase(offset);
 #else
-    offset = FLASH_NOR_OTP_NV_BASE_ADDR;
-    ret = flash_if_erase(offset, FLASH_OTP_NV_LENGTH);
-    CLI_LOGI("erase flash otp offset %x length %x\n", offset, FLASH_OTP_NV_LENGTH);
+    {
+        uint32_t nv_addr = 0;
+
+        if (nv_selfcali_nv_addr_get(&nv_addr)) {
+            flash_if_write_protection_set(true);
+            CLI_LOGE("No wifi cali partition, skip erase selfcali NV\n");
+            return -1;
+        }
+        offset = nv_addr;
+        /* Page(256B) granularity: the fixzone shares the same 4KB sector. */
+        ret = flash_if_erase_page(offset, FLASH_OTP_NV_LENGTH);
+        CLI_LOGI("erase flash otp offset %x length %x\n", offset, FLASH_OTP_NV_LENGTH);
+    }
 #endif
     flash_if_write_protection_set(true);
     if (ret) {
@@ -1051,7 +1127,7 @@ static int8_t flash_if_erase_otp(void)
     return ret;
 }
 
-static int8_t flash_if_set_otp_flag(uint32_t magic_code)
+static int8_t cli_flash_if_set_otp_flag(uint32_t magic_code)
 {
     int32_t ret = 0;
     off_t offset = 0;
@@ -1064,13 +1140,22 @@ static int8_t flash_if_set_otp_flag(uint32_t magic_code)
         return -1;
     }
 #else
-    offset = FLASH_NOR_OTP_NV_BASE_ADDR;
+    {
+        uint32_t nv_addr = 0;
+
+        if (nv_selfcali_nv_addr_get(&nv_addr)) {
+            CLI_LOGE("No wifi cali partition, skip set otp flag\n");
+            return -1;
+        }
+        offset = nv_addr;
+    }
 #endif
     flash_if_write_protection_set(false);
 #if USE_FLASH_OTP == 1
     ret = flash_if_security_erase(offset);
 #else
-    ret = flash_if_erase(offset, sizeof(write_val));
+    /* Page(256B) granularity: the fixzone shares the same 4KB sector. */
+    ret = flash_if_erase_page(offset, sizeof(write_val));
 #endif
     if (ret) {
         CLI_LOGE("erase flash OTP failed, ret=%d\n", ret);
@@ -1106,13 +1191,45 @@ write_failed:
     return -1;
 }
 
+/* Local copy of nv_selfcali_validate_image() so cli_main.c does not depend on
+ * the wcnd symbol (which is absent on configs without MODULE_WCND, e.g. the CP
+ * side of ipc_demo2). All inputs (ls_nv_selfcali_cfg_t, NV_MAGIC_PATTERN2,
+ * NV_SELF_CALI_VER) come from nv_config.h; crc32() is provided by the nvs
+ * module (declared in nvs_priv.h, which cli_main.c already includes). Kept
+ * byte-for-byte equivalent to the wcnd original so RAM/flash validation stays
+ * consistent across sides. */
+static int8_t _nv_selfcali_validate_image(const ls_nv_selfcali_cfg_t *cfg)
+{
+    const ls_nv_fixzone_header_t *hdr;
+    uint32_t calc_crc = 0;
+
+    if (!cfg)
+        return -1;
+    hdr = &cfg->hdr;
+    if (hdr->magic != NV_MAGIC_PATTERN2 || hdr->version != NV_SELF_CALI_VER ||
+        hdr->length != sizeof(ls_nv_selfcali_body_t)) {
+        CLI_LOGW("Invalid selfcali header: magic=%08x version=%u length=%u\n",
+                 hdr->magic, hdr->version, hdr->length);
+        return -1;
+    }
+    calc_crc = crc32(calc_crc, (const uint8_t *)hdr,
+                     sizeof(*hdr) - sizeof(hdr->crc32));
+    calc_crc = crc32(calc_crc, (const uint8_t *)&cfg->bdy, sizeof(cfg->bdy));
+    if (calc_crc != hdr->crc32) {
+        CLI_LOGW("Invalid selfcali CRC: stored=%08x calculated=%08x\n",
+                 hdr->crc32, calc_crc);
+        return -1;
+    }
+    return 0;
+}
+
 static int cli_clear_otp(char *params)
 {
 #ifdef CFG_FLASH_IF
     int8_t ret = 0;
     uint32_t read_val = 0;
 
-    ret = flash_if_erase_otp();
+    ret = cli_flash_if_erase_otp();
     if (ret < 0)
     {
         CLI_LOGE("clear otp failed, ret %d\n", ret);
@@ -1121,7 +1238,15 @@ static int cli_clear_otp(char *params)
 #if USE_FLASH_OTP == 1
     ret = flash_if_security_read(0, &read_val, sizeof(read_val));
 #else
-    ret = flash_if_read(FLASH_NOR_OTP_NV_BASE_ADDR, &read_val, sizeof(read_val));
+    {
+        uint32_t nv_addr = 0;
+
+        if (nv_selfcali_nv_addr_get(&nv_addr)) {
+            CLI_LOGE("No wifi cali partition, skip clear otp check\n");
+            return CLI_ERROR;
+        }
+        ret = flash_if_read(nv_addr, &read_val, sizeof(read_val));
+    }
 #endif
     if (ret < 0 || read_val != 0xffffffff)
     {
@@ -1144,7 +1269,7 @@ static int cli_set_otp_flag(char *params)
         return CLI_SHOW_USAGE;
     }
     val = strtoul(ptr, NULL, 0);
-    ret = flash_if_set_otp_flag(val);
+    ret = cli_flash_if_set_otp_flag(val);
     if (ret < 0)
     {
         CLI_LOGE("set otp flag failed, ret %d\n", ret);
@@ -1159,7 +1284,6 @@ static int cli_check_otp(char *params)
 {
 #if CFG_FLASH_IF
     int32_t ret = 0;
-    uint32_t calc_crc = 0;
     ls_nv_fixzone_header_t *hdr;
     ls_nv_selfcali_cfg_t *otp_config = rtos_malloc(sizeof(ls_nv_selfcali_cfg_t));
 
@@ -1176,7 +1300,15 @@ static int cli_check_otp(char *params)
     }
     ret = flash_if_security_read(0, otp_config, sizeof(*otp_config));
 #else
-    ret = flash_if_read(FLASH_NOR_OTP_NV_BASE_ADDR, otp_config, sizeof(*otp_config));
+    {
+        uint32_t nv_addr = 0;
+
+        if (nv_selfcali_nv_addr_get(&nv_addr)) {
+            CLI_LOGE("No wifi cali partition\n");
+            goto failed;
+        }
+        ret = flash_if_read(nv_addr, otp_config, sizeof(*otp_config));
+    }
 #endif
     if (ret) {
         CLI_LOGW("Read otp config failed, ret=%d\n", ret);
@@ -1185,14 +1317,8 @@ static int cli_check_otp(char *params)
         CLI_LOGI("Read otp config success\n");
     }
     CLI_LOGI("Otp check magic %x len %x version %x crc32 %x\n", hdr->magic, hdr->length, hdr->version, hdr->crc32);
-    if (hdr->magic != NV_MAGIC_PATTERN2) {
-        CLI_LOGI("NV fix zone magic (%x) mismatch, skip it!\n", hdr->magic);
-        goto failed;
-    }
-    calc_crc = crc32(calc_crc, (uint8_t *)(hdr), (sizeof(*hdr) - 4));
-    calc_crc = crc32(calc_crc, (uint8_t *)(hdr + 1), hdr->length);
-    if (calc_crc != hdr->crc32) {
-        CLI_LOGI("NV fix zone crc (%x) check failed, expect (%x) skip it!\n", hdr->crc32, calc_crc);
+    if (_nv_selfcali_validate_image(otp_config)) {
+        CLI_LOGI("selfcali image validation failed\n");
         goto failed;
     }
     free(otp_config);
@@ -1202,6 +1328,114 @@ failed:
     free(otp_config);
     CLI_LOGE("Check otp failed\n");
     return CLI_ERROR;
+#else
+    CLI_LOGE("unsupport flash_if module!\n");
+    return CLI_ERROR;
+#endif
+}
+
+/* Print the DPD tables and tail calibration params held in a selfcali image.
+ * Each tx_pred table is [DPD_COMP_TABLE_CNT][9] uint32; every uint32 packs one
+ * complex16 coefficient (low16=re, high16=im). */
+static void cli_dpd_dump_image(const ls_nv_selfcali_cfg_t *cfg)
+{
+    const ls_nv_fixzone_header_t *hdr = &cfg->hdr;
+    const ls_nv_selfcali_body_t *bd = &cfg->bdy;
+    static const char *chan_name[3] = {"low", "mid", "hig"};
+    const uint32_t (*chan_tbl[3])[DPD_COMP_TABLE_CNT][9] = {
+        &bd->tx_pred_table_chan_low,
+        &bd->tx_pred_table_chan_mid,
+        &bd->tx_pred_table_chan_hig,
+    };
+    uint8_t c, t, k;
+
+    CLI_LOGI("hdr magic %x len %x version %x crc32 %x\n",
+             hdr->magic, hdr->length, hdr->version, hdr->crc32);
+
+    for (c = 0; c < 3; c++) {
+        for (t = 0; t < DPD_COMP_TABLE_CNT; t++) {
+            /* Build one line per table; cli_printn auto-appends \n, so use the
+             * raw cli_print_func (no auto newline) to pack all 9 taps together. */
+            if (cli_print_func)
+                cli_print_func("chan_%s tbl%d:", chan_name[c], t);
+            for (k = 0; k < 9; k++) {
+                uint32_t v = (*chan_tbl[c])[t][k];
+                int16_t re = (int16_t)(v & 0xffff);
+                int16_t im = (int16_t)(v >> 16);
+                if (cli_print_func)
+                    cli_print_func(" [%d](%d,%d)", k, re, im);
+            }
+            if (cli_print_func)
+                cli_print_func("\n");
+        }
+    }
+
+    CLI_LOGI("tail: tx_dc_i/q=%d/%d tx_iq_i/q=%d/%d rx_dcoc_i/q=%d/%d rx_sc_i/q=%d/%d rx_rc=%d rx_iq_i/q=%d/%d ppa=%d/%d/%d\n",
+             bd->tx_dc_comp_i, bd->tx_dc_comp_q,
+             bd->tx_iq_comp_i, bd->tx_iq_comp_q,
+             bd->rx_dcoc_comp_i, bd->rx_dcoc_comp_q,
+             bd->rx_dcoc_sc_i, bd->rx_dcoc_sc_q,
+             bd->rx_rc_cap,
+             bd->rx_iq_comp_i, bd->rx_iq_comp_q,
+             bd->ppa_cap_0, bd->ppa_cap_1, bd->ppa_cap_2);
+}
+
+/* dpd_dump: dump the DPD result stored in the selfcali NV image.
+ *   Reads the persisted image from flash (bypasses D-cache via flash_if_read,
+ *   so it reflects what was actually burned). */
+static int cli_dpd_dump(char *params)
+{
+#if CFG_FLASH_IF
+    ls_nv_selfcali_cfg_t *cfg = rtos_malloc(sizeof(ls_nv_selfcali_cfg_t));
+    int8_t ret;
+
+    if (!cfg) {
+        CLI_LOGE("malloc dpd cfg failed\n");
+        return CLI_ERROR;
+    }
+
+    /* flash: read the persisted image directly via flash_if_read (SPI command
+     * read, bypasses the CPU D-cache) so we see what is actually burned, not a
+     * cached pre-burn copy. */
+#if USE_FLASH_OTP == 1
+    if (!flash_if_check_security_support()) {
+        CLI_LOGE("Flash unsupport OTP region!\n");
+        free(cfg);
+        return CLI_ERROR;
+    }
+    ret = flash_if_security_read(0, cfg, sizeof(*cfg));
+#else
+    {
+        uint32_t nv_addr = 0;
+
+        if (nv_selfcali_nv_addr_get(&nv_addr)) {
+            CLI_LOGE("No wifi cali partition\n");
+            free(cfg);
+            return CLI_ERROR;
+        }
+        ret = flash_if_read(nv_addr, cfg, sizeof(*cfg));
+        /* No explicit D-cache invalidate here: flash_if_read already
+         * invalidates the destination buffer internally, and calling
+         * HAL_InvalidateDCache_by_Addr on a rtos_malloc'd (non-cache-line-
+         * aligned) pointer trips its alignment assert. */
+    }
+#endif
+    if (ret) {
+        CLI_LOGW("Read selfcali image failed, ret=%d\n", ret);
+        free(cfg);
+        return CLI_ERROR;
+    }
+    CLI_LOGI("source: flash @ nv_selfcali NV offset\n");
+
+    if (_nv_selfcali_validate_image(cfg)) {
+        CLI_LOGE("selfcali image invalid (magic/version/length/crc), not burned or corrupt\n");
+        free(cfg);
+        return CLI_ERROR;
+    }
+
+    cli_dpd_dump_image(cfg);
+    free(cfg);
+    return CLI_SUCCESS;
 #else
     CLI_LOGE("unsupport flash_if module!\n");
     return CLI_ERROR;
@@ -1299,14 +1533,19 @@ static const struct cli_cmd cli_main_commands[] =
 #endif
 #ifdef CFG_AMP_IPC
     {cli_ipc_dump, "ipc_dump", ""},
+#ifdef IPC_DEBUG
+    {cli_ipc_log, "ipc_log", "[none|err|warn|info|dbg|verbose|0-5]"},
+#endif
 #ifdef CFG_AMP_IPC_BUS_DEMO
     {cli_ipc_bus_test, "ipc_bus", "ping [value]|post [value]|publish [value]|all [value]"},
 #endif
 #ifdef CFG_IPC_TEST_CASE
      {cli_ipc_test, "ipc_test", "[-p task_pairs] [-c count]\n    stop"},
-     {cli_ipc_slave_test, "ipc_slave_test", "[-p task_pairs] [-c count]\n    stop"},
+#ifdef CFG_IPC_TEST_INITIATOR
+     {cli_ipc_responder_test, "ipc_resp_test", "[-p task_pairs] [-c count]\n    stop"},
 #endif
-#ifdef CFG_IPC_PRINT_READER
+#endif
+#ifdef CFG_AMP_IPC_PRINT_READER
      {cli_ipc_dbg, "ipc_dbg", "[on|off]\n"},
 #endif
 #endif
@@ -1317,6 +1556,7 @@ static const struct cli_cmd cli_main_commands[] =
     {cli_clear_otp,     "clear_otp", "clear the otp region"},
     {cli_set_otp_flag,  "set_otp_flag", "[flag] set flag 0x11223344 mean to burn OTP"},
     {cli_check_otp,     "check_otp", "check the otp region valid or not"},
+    {cli_dpd_dump,      "dpd_dump", "dump DPD result stored in selfcali NV (persisted flash image)"},  
     {cli_cali_redo,  "redo_cali", "redo rf ppa cap + dpd calibration, should in wifi disconnect or soft ap stop state"},
     {cli_dpd_redo,  "redo_dpd", "redo rf dpd calibration, should in wifi disconnect or soft ap stop state"},
 #endif
@@ -1326,7 +1566,7 @@ static const struct cli_cmd cli_main_commands[] =
      "            2: disable dpd on connect time and enable dpd on temp comp \n"
      "            3: enable dpd on connect time and enable dpd on temp comp \n" },
 #if CONFIG_PM
-    {cli_light_sleep,    "light_sleep",  "[off] [-t <timer value(ms)>] [-r <retention bits>] [-g <gpio pin number>]\n"},
+    {cli_light_sleep,    "light_sleep",  "[off] [-f <auto 0/1>] [-d <debug level>] [-t <timer value(ms)>] [-c <calendar wakeup(s)>] [-g <gpio pin>] [-l <gpio level>] [-p <clock level>]\n"},
 #endif
 #endif
 #if CONFIG_DEEP_SLEEP
@@ -1336,6 +1576,9 @@ static const struct cli_cmd cli_main_commands[] =
 #if CFG_WIFI_MFG
     {wifi_cli_mfg, "mfg", "config|set|start|stop "
     "[-c <freq>] [-m <mcs idx>] [-s <b|g|n|ax>] [-l <payload length>] [-h] [options (use -h for details)]" },
+#endif
+#if defined(MFG_RAM_TEST) || defined(MFG_RF_TEST)
+    {cli_rf_reset,    "rf_reset",		 "rf reset for mfg test"},
 #endif
 #ifndef CFG_AMP_IPC
     {cli_get_chip_temp,    "temp",		 "get chip temperature"},
@@ -1438,20 +1681,18 @@ int32_t cli_shell_process(char *command, int32_t len, int32_t (*func)(uint8_t*, 
         res = wifi_cmd_handler(command, len);
 #endif
     }
-#ifndef WIFI_RAM_ATE
+#ifdef CLI_TYPE_BT
     else if (!memcmp(command, "bt", 2) || !memcmp(command, "ble", 3))
     {
-#ifdef CLI_TYPE_BT
         res = bt_cmd_handler(command, len);
-#endif
     }
+#endif
 #ifdef CFG_ATCMD
     else if (!memcmp(command, "AT", 2))
     {
         atcmd_handler(command, len);
         res = CLI_SUCCESS;
     }
-#endif
 #endif
     else
     {
@@ -1463,6 +1704,7 @@ int32_t cli_shell_process(char *command, int32_t len, int32_t (*func)(uint8_t*, 
     }
     return 0;
 }
+#endif /* CLI_TYPE_WF */
 /**
  * @}
  */

@@ -36,7 +36,7 @@
 #include "ls_event.h"
 #include "cli_main.h"
 #include "ipc.h"
-#include "ipc_slave_wifi.h"
+#include "ipc_wifi_mac.h"
 #include "net_al.h"
 #include "spiflash.h"
 #include "ic_lock.h"
@@ -85,7 +85,7 @@ void start_cp(int32_t addr)
 
 int main(void)
 {
-    struct ipc_slave_wifi_ops ipc_wifi_ops = {
+    struct ipc_wifi_mac_ops ipc_wifi_ops = {
             .tx = net_ipc_send,
             .rx_cfm = net_ipc_rx_cfm,
     };
@@ -99,8 +99,8 @@ int main(void)
     ic_lock_init();
     //start_cp(AMP_CP_START_ADDRESS);
 
-    ipc_slave_init();
-    ipc_slave_wifi_init(&ipc_wifi_ops);
+    ipc_link_init();
+    ipc_wifi_mac_init(&ipc_wifi_ops);
 
     memset(_sshram, 0, (_eshram - _sshram));
     start_cp(AMP_CP_START_ADDRESS);

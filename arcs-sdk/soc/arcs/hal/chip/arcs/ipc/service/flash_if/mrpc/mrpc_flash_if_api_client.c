@@ -90,6 +90,23 @@ int32_t flash_if_erase(int32_t offset, size_t size)
     return resp.hdr.status;
 }
 
+int32_t flash_if_erase_page(off_t offset, size_t size)
+{
+    mrpc_flash_if_erase_page_req_t req;
+    mrpc_flash_if_erase_page_resp_t resp;
+
+    if (sizeof(mrpc_flash_if_erase_page_req_t) > IPC_MSG_BUFFER_SIZE)
+        return LS_FAIL;
+
+    req.hdr.id = MRPC_MSG_ID_FLASH_IF_ERASE_PAGE;
+    req.offset = offset;
+    req.size = size;
+    if (mrpc_msg_send(&req, sizeof(mrpc_flash_if_erase_page_req_t), &resp))
+        return LS_FAIL;
+
+    return resp.hdr.status;
+}
+
 int32_t flash_if_write_protection_set(bool enable)
 {
     mrpc_flash_if_write_protection_set_req_t req;

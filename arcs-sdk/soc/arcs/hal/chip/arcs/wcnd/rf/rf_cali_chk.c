@@ -15,7 +15,7 @@
  */
 
 #include "rf_cali_chk.h"
-#include "log_print.h"
+#include "rf_log.h"
 
 #ifndef abs
 #define abs(x)   ((x)>=0?(x):-(x))
@@ -52,7 +52,7 @@
         ret = -1;
     }
     if (ret != 0) {
-        CLOGW("RF cali check IQ out of range, c21(%d->%d) c22(%d->%d)\n", c21_tmp, *c21, c22_tmp, *c22);
+        RF_LOGW("RF cali check IQ out of range, c21(%d->%d) c22(%d->%d)\n", c21_tmp, *c21, c22_tmp, *c22);
     }
     return ret;
  }
@@ -67,7 +67,7 @@
         if (abs((cParaEst + idx)->im) > 8100)
             return -1; // invalid DPD parameters
     }
-    if ((CalculateAmp16(*cParaEst, 3) < 410) || (CalculateAmp16(*cParaEst, 3) > 650))
+    if ((CalculateAmp16(*cParaEst, 3) < 350) || (CalculateAmp16(*cParaEst, 3) > 716))
         return -1; // invalid DPD parameters
     cSumTmp = ComplexAddInt16(&cSumTmp, cParaEst);
     cSumTmp = ComplexAddInt16(&cSumTmp, cParaEst+5);

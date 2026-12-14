@@ -111,6 +111,11 @@ void rtos_delay(uint32_t duration_ms)
     vTaskDelay(pdMS_TO_TICKS(duration_ms));
 }
 
+bool rtos_is_isr(void)
+{
+    return xPortIsInsideInterrupt();
+}
+
 void *rtos_malloc(uint32_t size)
 {
     return pvPortMalloc(size);

@@ -6,5 +6,18 @@ config ARCS_HAL_FLASH_IF
 
 if ARCS_HAL_FLASH_IF
 
-endif
+config ARCS_HAL_FLASH_IF_AUTO_PROTECT
+    bool "Enable automatic SPI NOR protection"
+    default n
+    help
+        Establish a non-volatile full-array protection baseline on
+        supported SPI NOR flash, then use volatile overrides to unlock
+        before program/erase and lock again after the operation. The
+        persistent baseline is restored after flash reset or power loss.
 
+        Region-lock parts (e.g. ZB25VQ128D) only unlock the affected
+        blocks; BP-only parts (e.g. EN25QX128A) unlock the whole array
+        for the duration of the operation. Initialization fails for an
+        unsupported JEDEC ID rather than silently running unprotected.
+
+endif

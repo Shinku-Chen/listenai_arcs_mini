@@ -490,12 +490,7 @@ int voice_music_list_get_by_index(int index, music_item_t *out)
     return _resolve_url(out);
 }
 
-/**
- * @brief   获取当前正在播放的曲目
- * @param   out 输出参数
- * @return  0 成功，-1 失败
- */
-int voice_music_list_get_current(music_item_t *out)
+int voice_music_list_peek_current(music_item_t *out)
 {
     if (out == NULL) {
         return -1;
@@ -514,6 +509,19 @@ int voice_music_list_get_current(music_item_t *out)
 
     memcpy(out, &list->items[list->current_index], sizeof(music_item_t));
     lisa_mutex_unlock(g_list->lock);
+    return 0;
+}
+
+/**
+ * @brief   获取当前正在播放的曲目
+ * @param   out 输出参数
+ * @return  0 成功，-1 失败
+ */
+int voice_music_list_get_current(music_item_t *out)
+{
+    if (voice_music_list_peek_current(out) != 0) {
+        return -1;
+    }
 
     return _resolve_url(out);
 }

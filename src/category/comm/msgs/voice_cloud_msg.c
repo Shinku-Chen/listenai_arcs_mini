@@ -33,6 +33,8 @@ static TimerHandle_t s_voice_idle_exit_timer = NULL;
 static uint32_t s_voice_idle_exit_timeout_ms = VOICE_IDLE_EXIT_TIMEOUT_MS_DEFAULT;
 static voice_msg_camera_preview_state_t s_camera_preview_state = {0};
 static bool s_camera_preview_canceled = false;
+static bool s_ws_heartbeat_paused = false;
+static bool s_ws_heartbeat_hold_until_tts_stop = false;
 
 static void camera_preview_parse(const void *data, uint32_t len)
 {
@@ -73,6 +75,33 @@ static void camera_preview_mark_mcp_starting(void)
     s_camera_preview_state.phase = CAMERA_FLOW_PHASE_PREVIEW;
 }
 
+static bool voice_interaction_is_active(void)
+{
+    return s_voice_cloud_session_running ||
+           s_voice_cloud_tts_active ||
+           s_voice_cloud_session_restart_after_tts ||
+           s_voice_photo_result_restart_pending ||
+           s_ws_heartbeat_hold_until_tts_stop ||
+           camera_preview_is_active();
+}
+
+static void voice_ws_heartbeat_sync(const char *reason)
+{
+    bool pause = voice_interaction_is_active();
+    if (pause == s_ws_heartbeat_paused) {
+        return;
+    }
+
+    s_ws_heartbeat_paused = pause;
+    if (voice_cloud_set_ws_heartbeat_enabled(!pause) == 0) {
+        LOGI("ws heartbeat %s (%s)", pause ? "paused" : "resumed",
+             reason ? reason : "unknown");
+    } else {
+        LOGW("ws heartbeat %s failed (%s)", pause ? "pause" : "resume",
+             reason ? reason : "unknown");
+    }
+}
+
 static bool voice_cloud_session_is_running(const char *reason)
 {
     if (!s_voice_cloud_session_running) {
@@ -86,6 +115,7 @@ static bool voice_cloud_session_is_running(const char *reason)
     LOGW("voice session state desynced, clear local running flag (%s)",
          reason ? reason : "unknown");
     s_voice_cloud_session_running = false;
+    voice_ws_heartbeat_sync(reason);
     return false;
 }
 
@@ -245,6 +275,7 @@ static bool voice_finish_session_for_background_music(const char *reason)
      */
     if (!voice_cloud_session_is_running(reason)) {
         LOGI("voice session already finished, let intent consume TTS stop");
+        voice_ws_heartbeat_sync(reason);
         return true;
     }
 
@@ -542,6 +573,7 @@ static void voice_camera_preview_start(void *unused, uint32_t msg_id, void *data
     LOGI("camera preview start marked active, mode=%u delay_ms=%u",
          (unsigned)req->mode, (unsigned)req->auto_capture_delay_ms);
     camera_preview_apply_guard("preview start");
+    voice_ws_heartbeat_sync("preview start");
 }
 
 static void voice_cloud_connected(void *unused, uint32_t msg_id, void *data, uint32_t len, void *user_data)
@@ -568,7 +600,9 @@ static void voice_cloud_disconnected(void *unused, uint32_t msg_id, void *data, 
     s_voice_cloud_session_restart_after_tts = false;
     s_voice_cloud_tts_active = false;
     s_voice_photo_result_restart_pending = false;
+    s_ws_heartbeat_hold_until_tts_stop = false;
     voice_idle_exit_timer_stop();
+    voice_ws_heartbeat_sync("cloud disconnected");
 }
 
 static void voice_cloud_session_starting(void *unused, uint32_t msg_id, void *data, uint32_t len, void *user_data)
@@ -578,6 +612,8 @@ static void voice_cloud_session_starting(void *unused, uint32_t msg_id, void *da
     s_voice_cloud_session_restart_after_tts = false;
     s_voice_cloud_tts_active = false;
     s_voice_photo_result_restart_pending = false;
+    s_ws_heartbeat_hold_until_tts_stop = false;
+    voice_ws_heartbeat_sync("session starting");
     if (camera_preview_is_active()) {
         camera_preview_apply_guard("session starting");
     } else {
@@ -609,6 +645,7 @@ static void voice_cloud_tts_url_received(void *unused, uint32_t msg_id, void *da
     }
 
     s_voice_cloud_tts_active = true;
+    voice_ws_heartbeat_sync("tts url received");
     LOGI("tts url received, mark TTS active and stop idle exit timer");
     voice_tts_uplink_pause_if_needed("tts url received");
     voice_idle_exit_timer_stop();
@@ -651,6 +688,7 @@ static void voice_cloud_tts_playing(void *unused, uint32_t msg_id, void *data, u
     }
 
     s_voice_cloud_tts_active = true;
+    voice_ws_heartbeat_sync("tts playing");
     LOGI("tts playing, mark TTS active and stop idle exit timer");
     if (!voice_background_music_stop_session_during_tts_if_needed("tts playing")) {
         voice_tts_uplink_pause_if_needed("tts playing");
@@ -671,6 +709,7 @@ static void voice_cloud_tts_stoped(void *unused, uint32_t msg_id, void *data, ui
 
     result_tts_active = camera_preview_is_result_tts_active();
     restart_after_tts_pending = s_voice_cloud_session_restart_after_tts;
+    s_ws_heartbeat_hold_until_tts_stop = false;
 
     if (camera_preview_is_active()) {
         s_voice_cloud_tts_active = false;
@@ -715,6 +754,7 @@ static void voice_cloud_tts_stoped(void *unused, uint32_t msg_id, void *data, ui
     }
 
     voice_tts_uplink_resume_if_needed("tts stopped");
+    voice_ws_heartbeat_sync("tts stopped");
     LOGI("tts stopped, resume idle exit timer");
     voice_idle_exit_timer_start();
 }
@@ -732,19 +772,24 @@ static void voice_cloud_session_finished(void *unused, uint32_t msg_id, void *da
     }
     s_voice_cloud_session_running = false;
     voice_idle_exit_timer_stop();
+    voice_ws_heartbeat_sync("session finished");
 
     // app_player focus is managed automatically
 }
 
 static void voice_cloud_mcp_chat_exit(void *unused, uint32_t msg_id, void *data, uint32_t len, void *user_data)
 {
+    bool hold_heartbeat = s_voice_cloud_tts_active || voice_player_tts_is_active();
+
     LOGI("voice_cloud_mcp_chat_exit");
 
     s_voice_cloud_session_running = false;
     s_voice_cloud_session_restart_after_tts = false;
     s_voice_cloud_tts_active = false;
     s_voice_photo_result_restart_pending = false;
+    s_ws_heartbeat_hold_until_tts_stop = hold_heartbeat;
     voice_idle_exit_timer_stop();
+    voice_ws_heartbeat_sync("mcp chat exit");
     voice_cloud_chat_stop_local();
     voice_msg_pub(VOICE_MSG_CLOUD_SESSION_FINISHED, NULL, 0);
 }
@@ -769,7 +814,9 @@ static void voice_cloud_session_interrupt(void *unused, uint32_t msg_id, void *d
     s_voice_cloud_session_restart_after_tts = false;
     s_voice_cloud_tts_active = false;
     s_voice_photo_result_restart_pending = false;
+    s_ws_heartbeat_hold_until_tts_stop = false;
     voice_idle_exit_timer_stop();
+    voice_ws_heartbeat_sync("session interrupt");
     stop_ret = voice_cloud_chat_stop();
     if (stop_ret != 0) {
         LOGW("interrupt cloud voice session failed: %d", stop_ret);
@@ -813,6 +860,7 @@ static void voice_camera_preview_state_changed(void *unused, uint32_t msg_id, vo
 
     if (camera_preview_is_active()) {
         camera_preview_apply_guard("preview state changed");
+        voice_ws_heartbeat_sync("preview state active");
         if (enter_result_tts) {
             int ret = camera_preview_result_bargein_session_start();
             LOGI("voice photo result tts enter, barge-in session start ret=%d", ret);
@@ -831,10 +879,12 @@ static void voice_camera_preview_state_changed(void *unused, uint32_t msg_id, vo
 
         if (s_voice_photo_result_restart_pending &&
             voice_photo_result_restart_pending_consume("voice photo flow exit")) {
+            voice_ws_heartbeat_sync("preview flow restart");
             return;
         }
 
         camera_preview_restore_session_if_needed("preview flow exit");
+        voice_ws_heartbeat_sync("preview flow exit");
     }
 }
 
@@ -853,7 +903,9 @@ static void voice_camera_preview_exit(void *unused, uint32_t msg_id, void *data,
         s_voice_photo_result_restart_pending = false;
         s_voice_cloud_session_restart_after_tts = false;
         s_voice_cloud_tts_active = false;
+        s_ws_heartbeat_hold_until_tts_stop = false;
         voice_cloud_image_recognition_drop_pending_result();
+        voice_ws_heartbeat_sync("preview exit wakeup");
         LOGI("photo guard cleared by explicit wakeup");
         return;
     }
@@ -865,6 +917,7 @@ static void voice_camera_preview_exit(void *unused, uint32_t msg_id, void *data,
     LOGI("voice photo preview exit received, cancel pending recognition");
     voice_cloud_image_recognition_drop_pending_result();
     camera_preview_restore_session_if_needed("preview exit message");
+    voice_ws_heartbeat_sync("preview exit message");
 }
 
 int voice_cloud_evt_init(void)

@@ -35,8 +35,8 @@
 #include "ls_event.h"
 #include "cli_main.h"
 #include "ipc.h"
-#include "ipc_slave_wifi.h"
-#include "ipc_slave_bt.h"
+#include "ipc_wifi_host.h"
+#include "ipc_bt_host.h"
 #include "net_al.h"
 #include "spiflash.h"
 #include "ic_lock.h"
@@ -55,7 +55,7 @@ extern int bt_demo_init(void);
 extern int32_t PSRAM_Initialize(uint32_t* read_delay, uint32_t* write_delay, uint8_t search);
 typedef int32_t (*hci_ipc_send_t)(const uint8_t *buf, uint16_t len);
 extern void hci_ipc_register(hci_ipc_send_t c2h, hci_ipc_send_t h2c);
-extern int32_t ipc_slave_bt_c2h_send(const uint8_t *data, uint16_t len);
+extern int32_t ipc_bt_host_c2h_send(const uint8_t *data, uint16_t len);
 
 
 static void app_init_task(void *pvParameters)
@@ -93,7 +93,7 @@ void start_cp(int32_t addr)
 
 int main(void)
 {
-    struct ipc_slave_wifi_ops ipc_wifi_ops = {
+    struct ipc_wifi_host_ops ipc_wifi_ops = {
             .tx = net_ipc_send,
             .rx_cfm = net_ipc_rx_cfm,
     };
@@ -106,10 +106,10 @@ int main(void)
     ic_lock_init();
     //start_cp(AMP_CP_START_ADDRESS);
 
-    ipc_slave_init();
-    ipc_slave_wifi_init(&ipc_wifi_ops);
-    ipc_slave_bt_init();
-    hci_ipc_register(ipc_slave_bt_c2h_send, NULL);
+    ipc_link_init();
+    ipc_wifi_host_init(&ipc_wifi_ops);
+    ipc_bt_host_init();
+    hci_ipc_register(ipc_bt_host_c2h_send, NULL);
 
 
     memset(_sshram, 0, (_eshram - _sshram));

@@ -68,6 +68,18 @@ static void mrpc_flash_if_erase(void *msg, struct mrpc_resp_msg *resp_msg, uint3
     resp_msg->status = flash_if_erase(req->offset, req->size);
 }
 
+static void mrpc_flash_if_erase_page(void *msg, struct mrpc_resp_msg *resp_msg, uint32_t resp_buf_len)
+{
+    mrpc_flash_if_erase_page_req_t *req;
+    mrpc_flash_if_erase_page_resp_t *resp;
+
+    req = (mrpc_flash_if_erase_page_req_t*)msg;
+    resp = (mrpc_flash_if_erase_page_resp_t*)resp_msg;
+    memset(resp, 0, sizeof(mrpc_flash_if_erase_page_resp_t));
+    resp_msg->len = sizeof(mrpc_flash_if_erase_page_resp_t);
+    resp_msg->status = flash_if_erase_page(req->offset, req->size);
+}
+
 static void mrpc_flash_if_write_protection_set(void *msg, struct mrpc_resp_msg *resp_msg, uint32_t resp_buf_len)
 {
     mrpc_flash_if_write_protection_set_req_t *req;
@@ -135,6 +147,7 @@ mrpc_msg_handler_t mrpc_msg_flash_if_handlers[MRPC_MSG_ID_FLASH_IF_MAX - MRPC_MS
     mrpc_flash_if_read,  /*MRPC_MSG_ID_FLASH_IF_READ*/
     mrpc_flash_if_write,  /*MRPC_MSG_ID_FLASH_IF_WRITE*/
     mrpc_flash_if_erase,  /*MRPC_MSG_ID_FLASH_IF_ERASE*/
+    mrpc_flash_if_erase_page,  /*MRPC_MSG_ID_FLASH_IF_ERASE_PAGE*/
     mrpc_flash_if_write_protection_set,  /*MRPC_MSG_ID_FLASH_IF_WRITE_PROTECTION_SET*/
     mrpc_flash_if_security_read,  /*MRPC_MSG_ID_FLASH_IF_SECURITY_READ*/
     mrpc_flash_if_security_write,  /*MRPC_MSG_ID_FLASH_IF_SECURITY_WRITE*/

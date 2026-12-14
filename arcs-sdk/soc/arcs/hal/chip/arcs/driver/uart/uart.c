@@ -48,7 +48,7 @@ static const CSK_DRIVER_VERSION DriverVersion = {
 extern void vPortEnterCritical(void);
 extern void vPortExitCritical(void);
 
-static int32_t UART_check_idle(pm_mode_t mode);
+static int32_t UART_check_idle(struct pm_idle_func_args *args);
 
 struct uart_pm_info_t
 {
@@ -1280,8 +1280,9 @@ static void UART2_IRQ_Handler(void)
 }
 
 #if CONFIG_PM && CONFIG_PM_UART_WAKEUP
-_PM_RAM_TEXT static int32_t UART_check_idle(pm_mode_t mode)
+_PM_RAM_TEXT static int32_t UART_check_idle(struct pm_idle_func_args *args)
 {
+    pm_mode_t mode = (pm_mode_t)args->mode;
     int32_t idle = 1;
 
     vPortEnterCritical();

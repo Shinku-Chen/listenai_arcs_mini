@@ -6245,4 +6245,38 @@ void HAL_CRM_SetRc32kCaliLength(uint8_t length);
  */
 void HAL_CRM_SetRc32kCaliStart();
 
+/**
+ * @enum HAL_CRM_Rc32kCaliClient_t
+ * @brief Clients which consume the shared RC32k calibration-done interrupt.
+ */
+typedef enum {
+    HAL_CRM_RCCALI_CLIENT_VRTC = 0,
+    HAL_CRM_RCCALI_CLIENT_BT,
+    HAL_CRM_RCCALI_CLIENT_MAX,
+} HAL_CRM_Rc32kCaliClient_t;
+
+/**
+ * @brief Callback invoked for a completed RC32k calibration.
+ *
+ * @param result Latched RCCAL_RESULT value for this calibration.
+ * @param length Latched RCCAL_LENGTH value for this calibration.
+ */
+typedef void (*HAL_CRM_Rc32kCaliCallback_t)(uint32_t result, uint8_t length);
+
+/**
+ * @brief Subscribes a client to the shared RC32k calibration-done interrupt.
+ *
+ * Registering the same client again replaces its callback. The first subscriber
+ * installs and enables the hardware interrupt.
+ */
+int32_t HAL_CRM_Rc32kCaliSubscribe(HAL_CRM_Rc32kCaliClient_t client,
+                                   HAL_CRM_Rc32kCaliCallback_t callback);
+
+/**
+ * @brief Unsubscribes a client from the shared RC32k calibration-done interrupt.
+ *
+ * The hardware interrupt is disabled only after the last client unsubscribes.
+ */
+int32_t HAL_CRM_Rc32kCaliUnsubscribe(HAL_CRM_Rc32kCaliClient_t client);
+
 #endif /* INCLUDE_DRIVER_CLOCKMANAGER_H_ */

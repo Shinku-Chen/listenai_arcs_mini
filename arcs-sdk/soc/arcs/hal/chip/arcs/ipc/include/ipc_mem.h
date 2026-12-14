@@ -10,11 +10,14 @@
 #define _IPC_MEM_H_
 
 #include <stdint.h>
+#include <stdbool.h>
 
 struct ipc_shared_env_tag;
 
 void ipc_mem_init(void);
 int32_t ipc_mem_validate(void);
+
+bool ipc_mem_is_owner(void);
 
 
 #endif

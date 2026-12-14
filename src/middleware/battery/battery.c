@@ -348,7 +348,7 @@ uint16_t battery_get_voltage_mv(void)
 static void battery_temp_adc_raw_parse(uint16_t adc_raw_value)
 {
 #if BAT_TEMP_ADC_ENABLE
-    LISA_LOGI(TAG, "ch32 adc raw: dev=%s, ch=%d, raw=%u",
+    LISA_LOGD(TAG, "ch32 adc raw: dev=%s, ch=%d, raw=%u",
               BAT_TEMP_ADC_DEVICE_NAME, BAT_TEMP_ADC_CHANNEL, (unsigned int)adc_raw_value);
 #else
     (void)adc_raw_value;

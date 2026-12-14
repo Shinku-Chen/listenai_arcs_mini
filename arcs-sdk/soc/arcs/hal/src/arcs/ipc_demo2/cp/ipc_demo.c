@@ -9,7 +9,7 @@
 #include "log_print.h"
 #include "shell_def.h"
 #include "ipc.h"
-#include "ipc_master_wifi.h"
+#include "ipc_wifi_host.h"
 #include "ls_wifi_type.h"
 #include "wifi_api.h"
 #include "ls_event.h"
@@ -173,10 +173,10 @@ static void app_init_task(void *pvParameters)
     ls_event_init();
     ls_event_register_cb(EVENT_WIFI, EVENT_ID_ALL, wifi_event_cb, NULL);
 #if CONFIG_PM
-    vrtc_init();
     pm_init();
     pm_register_gpio_retention(UART0_IO_TX_PAD, UART0_IO_TX_PIN);
     pm_register_gpio_retention(UART0_IO_RX_PAD, UART0_IO_RX_PIN);
+    vrtc_init();
 #if CONFIG_PM_PSRAM
     pm_register_snapshot_region(0x00300000, (int32_t)&_sstack - 0x00300000, 0);
 #endif
@@ -193,15 +193,15 @@ static void app_init_task(void *pvParameters)
  */
 int main(void)
 {
-    struct ipc_master_wifi_ops ipc_wifi_ops = {
+    struct ipc_wifi_host_ops ipc_wifi_ops = {
             .tx_data_cfm = wlif_tx_cfm,
             .rx_data = wlif_rx_buf_forward,
     };
 
     logInit(SHELL_UART0, SHELL_UART0_BAUDRATE);
     ic_lock_init();
-    ipc_master_init();
-    ipc_master_wifi_init(&ipc_wifi_ops);
+    ipc_link_init();
+    ipc_wifi_host_init(&ipc_wifi_ops);
 
     rtos_task_create(app_init_task, "app_init_task",
             APP_INIT_TASK, 256, NULL, configMAX_PRIORITIES-1, NULL);

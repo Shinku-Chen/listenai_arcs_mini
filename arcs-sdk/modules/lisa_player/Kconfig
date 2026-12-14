@@ -2,12 +2,141 @@ menu "lisa player"
 
 config SDK_MODULE_LISA_PLAYER
     bool "Enable lisa player"
-    select LISA_NET
+    select SDK_MODULE_SPEEXDSP
+    select SDK_MODULE_MEMPOOL
+    select SDK_MODULE_AMR_DECODER
     default n
+
+config SDK_MODULE_LISA_PLAYER_NETWORK
+    bool "Enable network stream protocols (http/https/hls)"
+    depends on SDK_MODULE_LISA_PLAYER
+    # 由 app_player 驱动时必须与其网络能力一致，避免在没有 IP 协议栈的
+    # 平台上被显式设为 y 而拉入 lwIP。未使用 app_player 的项目不受此约束。
+    depends on !APP_PLAYER || APP_PLAYER_NETWORK
+    default y
+    select LISA_NET
+    select LISA_HTTP
+    select MODULE_HTTPCLIENT
+    select MODULE_ZE_TLS
+    select SDK_MODULE_COREHTTP
+    help
+      Build the http/https/hls stream protocols, which require a TCP/IP
+      stack (lwIP) and TLS.
+
+      Turning this off builds the player with ONLY_OFFLINE=1: local file
+      and "mem://" playback keep working, and no networking symbols are
+      pulled in. Needed on targets without an lwIP port.
 
 config SDK_MODULE_LISA_PLAYER_DECODE_LOG_AUDIO_CACHE
     bool "Enable lisa player decode audio cache log"
     depends on SDK_MODULE_LISA_PLAYER
     default n
+
+config SDK_MODULE_LISA_PLAYER_LOG_LEVEL
+    int "Maximum compiled lisa player log level"
+    depends on SDK_MODULE_LISA_PLAYER
+    range 0 5
+    default 5
+    help
+      0=none, 1=error, 2=warning, 3=info, 4=debug, 5=verbose.
+      Messages above this level, including their arguments, are omitted at
+      compile time. The runtime level can only filter compiled messages.
+      Unconditional LISA_PLY_LOG messages and prebuilt codec logs are unaffected.
+
+config SDK_MODULE_LISA_PLAYER_STATIC_DNS_CACHE
+    bool "Use fixed PSRAM storage for the player DNS cache"
+    depends on SDK_MODULE_LISA_PLAYER_NETWORK
+    depends on PSRAM_HEAP
+    default n
+
+config SDK_MODULE_LISA_PLAYER_PCM_GAP_DIAG
+    bool "Log every PCM gap and zero fill inside lisa player"
+    depends on SDK_MODULE_LISA_PLAYER
+    default n
+    help
+      Warn when the demux or decode FIFO is found empty and the consumer
+      has to wait, when the track output sends zeros after end of stream
+      or after a short ring read, and when mute replaces PCM with zeros.
+      The always-on track underrun report is kept unchanged.
+
+config SDK_MODULE_LISA_PLAYER_HTTP_SPEED_PROBE
+    bool "Enable HTTP stream pull speed probe logging"
+    depends on SDK_MODULE_LISA_PLAYER_NETWORK
+    default n
+    help
+      Periodically log HTTP stream pull speed (window bytes, duration,
+      throughput, recv time, and session summary) in player_http.
+      Disabling this only turns off the speed logs and keeps the slow-trickle
+      abort protection active.
+
+config SDK_MODULE_LISA_PLAYER_HTTP_SPEED_PROBE_INTERVAL_MS
+    int "HTTP stream pull speed probe window interval (ms)"
+    depends on SDK_MODULE_LISA_PLAYER_HTTP_SPEED_PROBE
+    range 50 5000
+    default 100
+    help
+      Window interval in milliseconds for HTTP pull speed probe logs.
+
+config SDK_MODULE_LISA_PLAYER_HTTP_ABORTIVE_CLOSE
+    bool "Use abortive close for player HTTP sockets"
+    depends on SDK_MODULE_LISA_PLAYER_NETWORK && LWIP
+    select LWIP_SO_LINGER
+    default n
+    help
+      Set zero SO_LINGER when closing player HTTP/HTTPS sockets to release
+      TCP state immediately instead of retaining TIME_WAIT connections.
+      Applies to all player HTTP streams, including normal playback teardown.
+      The peer may observe a TCP reset. Disabled by default.
+
+config SDK_MODULE_LISA_PLAYER_HTTP_PREFETCH
+    bool "Enable asynchronous HTTP audio prefetch"
+    depends on SDK_MODULE_LISA_PLAYER_NETWORK
+    default n
+    help
+      由独立生产线程把 HTTP/HTTPS 音频数据读入 PSRAM 环形缓存，使解码线程
+      与短暂的 Wi-Fi/TCP 收包停顿解耦。生产线程会重试瞬态收包失败；缓存或
+      线程创建失败时自动回退到原有同步读取路径，保证低内存设备仍可播放。
+
+config SDK_MODULE_LISA_PLAYER_HTTP_PREFETCH_CACHE_SIZE
+    int "HTTP prefetch cache size (bytes)"
+    depends on SDK_MODULE_LISA_PLAYER_HTTP_PREFETCH
+    default 196608
+    range 32768 1048576
+
+config SDK_MODULE_LISA_PLAYER_HTTP_PREFETCH_READ_SIZE
+    int "HTTP prefetch read block size (bytes)"
+    depends on SDK_MODULE_LISA_PLAYER_HTTP_PREFETCH
+    default 16384
+    range 1024 65536
+
+config SDK_MODULE_LISA_PLAYER_HTTP_PREFETCH_LOW_SIZE
+    int "HTTP prefetch low watermark (bytes)"
+    depends on SDK_MODULE_LISA_PLAYER_HTTP_PREFETCH
+    default 32768
+    range 0 1048576
+
+config SDK_MODULE_LISA_PLAYER_HTTP_PREFETCH_HIGH_SIZE
+    int "HTTP prefetch high watermark (bytes)"
+    depends on SDK_MODULE_LISA_PLAYER_HTTP_PREFETCH
+    default 147456
+    range 0 1048576
+
+config SDK_MODULE_LISA_PLAYER_HTTP_PREFETCH_START_SIZE
+    int "HTTP prefetch startup buffer (bytes)"
+    depends on SDK_MODULE_LISA_PLAYER_HTTP_PREFETCH
+    default 65536
+    range 0 1048576
+
+config SDK_MODULE_LISA_PLAYER_HTTP_PREFETCH_THREAD_STACK_SIZE
+    int "HTTP prefetch task stack size (bytes)"
+    depends on SDK_MODULE_LISA_PLAYER_HTTP_PREFETCH
+    default 8192
+    range 2048 16384
+
+config SDK_MODULE_LISA_PLAYER_HTTP_PREFETCH_THREAD_PRIORITY
+    int "HTTP prefetch task priority"
+    depends on SDK_MODULE_LISA_PLAYER_HTTP_PREFETCH
+    default 7
+    range 1 31
 
 endmenu

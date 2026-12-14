@@ -1,16 +1,11 @@
 if(CONFIG_BT_DUAL)
-    if(DEFINED CONFIG_FPU)
-        if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/ilpf32)
-            set(BT_FLOAT_DIR ilpf32)
-        else()
-            set(BT_FLOAT_DIR ilp32f)
-        endif()
-    else()
-        set(BT_FLOAT_DIR ilp32)
+    if(CONFIG_FPU)
+        message(FATAL_ERROR "bt_dual libraries do not support CONFIG_FPU")
     endif()
+    set(BT_FLOAT_DIR ilp32)
+    set(BT_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/${BT_FLOAT_DIR})
 
     if(CONFIG_LISA_BLUETOOTH_CLASSIC)
-        set(BT_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../bt_dual/${BT_FLOAT_DIR})
         listenai_link_libraries(
             ${BT_LIB_DIR}/libble.a
             ${BT_LIB_DIR}/libbt_base.a
@@ -27,4 +22,8 @@ if(CONFIG_BT_DUAL)
             ${BT_LIB_DIR}/libstack.a
         )
     endif()
+
+    # BT SRAM relocation (interrupt entry points and the extra
+    # CONFIG_BT_DUAL_SRAM_TEXT sections) is registered in ../CMakeLists.txt
+    # so that the bt_dual and bt_single library paths cannot drift apart.
 endif() # CONFIG_BT_DUAL

@@ -205,7 +205,8 @@ static HTTPStatus_t addRangeHeader( HTTPRequestHeaders_t * pRequestHeaders,
  */
 static HTTPStatus_t receiveAndParseHttpResponse( const TransportInterface_t * pTransport,
                                                  HTTPResponse_t * pResponse,
-                                                 const HTTPRequestHeaders_t * pRequestHeaders );
+                                                 const HTTPRequestHeaders_t * pRequestHeaders,
+                                                 uint32_t sendFlags );
 
 /**
  * @brief Send the HTTP request over the network.
@@ -2055,13 +2056,15 @@ static HTTPStatus_t sendHttpBody( const TransportInterface_t * pTransport,
 
 static HTTPStatus_t receiveAndParseHttpResponse( const TransportInterface_t * pTransport,
                                                  HTTPResponse_t * pResponse,
-                                                 const HTTPRequestHeaders_t * pRequestHeaders )
+                                                 const HTTPRequestHeaders_t * pRequestHeaders,
+                                                 uint32_t sendFlags )
 {
     HTTPStatus_t returnStatus = HTTPSuccess;
     size_t totalReceived = 0U;
     int32_t currentReceived = 0;
     HTTPParsingContext_t parsingContext = { 0 };
     uint8_t shouldRecv = 1U, shouldParse = 1U, timeoutReached = 0U;
+    uint8_t streamingResponse = ( ( sendFlags & HTTP_SEND_STREAMING_RESPONSE_FLAG ) != 0U ) ? 1U : 0U;
     uint32_t lastRecvTimeMs = 0U, timeSinceLastRecvMs = 0U;
     uint32_t retryTimeoutMs = HTTP_RECV_RETRY_TIMEOUT_MS;
 
@@ -2145,11 +2148,16 @@ static HTTPStatus_t receiveAndParseHttpResponse( const TransportInterface_t * pT
         /* Reading should continue if there are no errors in the transport receive
          * or parsing, the retry on zero data timeout has not been reached, the
          * parser indicated the response message is not finished, and there is
-         * room in the response buffer. */
+         * room in the response buffer. For streaming responses, stop as soon as
+         * headers and the first body bytes have been parsed so live chunked
+         * streams do not block waiting to fill the entire initial buffer. */
         shouldRecv = ( ( returnStatus == HTTPSuccess ) &&
                        ( timeoutReached == 0U ) &&
                        ( parsingContext.state != HTTP_PARSING_COMPLETE ) &&
-                       ( totalReceived < pResponse->bufferLen ) ) ? 1U : 0U;
+                       ( totalReceived < pResponse->bufferLen ) &&
+                       ( ( streamingResponse == 0U ) ||
+                         ( pResponse->pBody == NULL ) ||
+                         ( pResponse->bodyLen == 0U ) ) ) ? 1U : 0U;
     }
 
     // if( returnStatus == HTTPSuccess )
@@ -2336,7 +2344,8 @@ HTTPStatus_t HTTPClient_Send( const TransportInterface_t * pTransport,
     {
         returnStatus = receiveAndParseHttpResponse( pTransport,
                                                     pResponse,
-                                                    pRequestHeaders );
+                                                    pRequestHeaders,
+                                                    sendFlags );
     }
 
     return returnStatus;
@@ -2505,12 +2514,20 @@ HTTPStatus_t HTTPClient_Recv(TransportInterface_t *pTransport, HTTPResponse_t *p
 			int32_t recv_len = pTransport->recv(pTransport->pNetworkContext, buffer, need_len);
 			if (recv_len < 0) {
 				lisa_mem_free(buffer);
+				if (pResponse->bufferLen > 0) {
+					memcpy(&pTransport->httpParser, &(parsingContext.httpParser), sizeof(http_parser));
+					return HTTPSuccess;
+				}
 				return HTTPNetworkError;
 			} else if (recv_len == 0) {
 				pResponse->eof = 1;
 			} else {
 				http_parser_execute(
 						&parsingContext.httpParser, &parserSettings, buffer, recv_len);
+				if ((pResponse->chunked || pResponse->contentLength == 0U) &&
+					pResponse->bufferLen > 0U) {
+					break;
+				}
 			}
 		}
 		lisa_mem_free(buffer);

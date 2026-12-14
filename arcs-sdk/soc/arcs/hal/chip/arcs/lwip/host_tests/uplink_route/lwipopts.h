@@ -1,0 +1,42 @@
+#ifndef UPLINK_ROUTE_TEST_LWIPOPTS_H
+#define UPLINK_ROUTE_TEST_LWIPOPTS_H
+
+#define NO_SYS 1
+#define LWIP_DONT_PROVIDE_BYTEORDER_FUNCTIONS 1
+#define LWIP_FUNC_ATTR
+#define LWIP_FUNC_ATTR_
+#define LWIP_FUNC_ALIGN
+#define MEM_ALIGNMENT 8
+#define SYS_LIGHTWEIGHT_PROT 0
+#define LWIP_SOCKET 0
+#define LWIP_NETCONN 0
+#define LWIP_IPV6 0
+#define LWIP_IPV4 1
+#define IP_FORWARD 0
+#define IP_REASSEMBLY 0
+#define IP_FRAG 0
+#define LWIP_TCP 1
+#define LWIP_UDP 1
+#define LWIP_RAW 1
+#define LWIP_DHCP 1
+#define LWIP_ACD 0
+#define LWIP_DHCP_DOES_ACD_CHECK 0
+#define LWIP_DHCP_IP_ADDR_CLEAR() ((void)0)
+#define LWIP_DHCP_IP_ADDR_STORE() ((void)0)
+#define LWIP_DHCP_IP_ADDR_RESTORE() 0
+#define LWIP_DNS 1
+#define LWIP_IGMP 1
+#define LWIP_NETIF_LOOPBACK 1
+#define LWIP_HAVE_LOOPIF 1
+#define LWIP_NETIF_STATUS_CALLBACK 1
+#define LWIP_NETIF_LINK_CALLBACK 1
+#define LWIP_STATS 1
+#define IP_STATS 1
+#define MIB2_STATS 0
+#define MEM_SIZE (64 * 1024)
+#define MEMP_NUM_UDP_PCB 16
+#define MEMP_NUM_TCP_PCB 16
+#define MEMP_NUM_TCP_SEG 32
+#define DNS_MAX_RETRIES 4
+
+#endif

@@ -15,13 +15,13 @@
  */
 
 
-#include "log_print.h"
 #include "systick.h"
 #include "arcs_ap.h"
 #include "rf_fxp.h"
 #include "DpdEst.h"
 #include "rf_cali.h"
 #include <string.h>
+#include "rf_log.h"
 
 //#define __STATIC static
 #define __STATIC
@@ -59,6 +59,11 @@ extern uint32_t CALI_MEM_END_OFFSET;
 #define TX_SQR_CALI 6
 #define TX_IQ_TTG_CALI 7
 #define TX_DPD_CALI 8
+#define WF_TX_TTG_CALI_FREQ 2442
+/* RX TTG LO is 2440 MHz: TxIQ measures the TTG image at 1.75 MHz, TxDC LO leakage at 2 MHz. */
+#define WF_TXIQ_TTG_RX_FREQ_SHIFT_STEP 0x2CCCCD
+/* Signed 27-bit -2 MHz at 80 Msps. */
+#define WF_TXDC_TTG_RX_FREQ_SHIFT_STEP 0x7CCCCCD
 
 #define MEM_RD32(addr)              (*(volatile uint32_t *)(addr))
 #define MEM_WR32(addr, value)       (*(volatile uint32_t *)(addr)) = (value)
@@ -67,7 +72,7 @@ extern uint32_t CALI_MEM_END_OFFSET;
 #define I_SQRT_SIGN_BIT                20
 #define Q_SQRT_SIGN_BIT				   20
 #define I_MULT_Q_SIGN_BIT			   21
-#define SIGN(q, bit) (((q) >= (1 << (bit) >> 1)) ? ((q) - (1 << (bit))) : (q))
+/* SIGN is shared through rf_drv.h. */
 #define SIGN24(q) SIGN((q), 24)
 #define SIGN28(q) SIGN((q), 28)
 
@@ -75,6 +80,7 @@ extern uint32_t CALI_MEM_END_OFFSET;
 
 #if RFCALI_WF_EN
 int8_t wf_cali_trigger_nodump(void);
+int8_t wf_cali_txdc_result(void *comp_dc, uint8_t range);
 #define WF_CALI_TRIGGER_NODUMP do { \
     if (wf_cali_trigger_nodump()) \
     return -1; \
@@ -483,6 +489,8 @@ const uint32_t wf_txiq_ttg_data[128] = {
     0x7ee401aa,
     0x7f6b01ea
 };
+
+const uint32_t wf_txdc_ttg_data[128] = {0};
 #endif
 
 #if RFCALI_BT_EN
@@ -778,7 +786,9 @@ __STATIC struct _restore_regs cali_restore_reg_list[] = {
     {&NEW_DFE->REG_NEW_DFE_HPF1_PART1.all,           0x23f2853f,    NEW_DFE_NEW_DFE_HPF1_PART1_REG_HPF_EN_Msk},
     {&NEW_DFE->REG_AGC_BO_CFG0.all,                  0x00000000,    NEW_DFE_AGC_BO_CFG0_CFG_OVERLOAD_DET_EN_Msk},
     {&WIFI_CTRL->REG_WIFI_CALIB_RAMIF_DUMP_EN.all,    0x00000000,   WIFI_CTRL_WIFI_CALIB_RAMIF_DUMP_EN_CFG_CALIB_RAMIF_DUMP_EN_Msk},
-    {&NEW_DFE->REG_DFE_EST_CTRL_EN.all,              0x00000000,    NEW_DFE_DFE_EST_CTRL_EN_REG_DFE_EST_RESULT_SHIFT_EN_Msk},
+    {&NEW_DFE->REG_DFE_EST_DUMP_EN.all,              0x00000000,    NEW_DFE_DFE_EST_DUMP_EN_REG_DFE_EST_DUMP_EN_Msk},
+    {&NEW_DFE->REG_DFE_EST_CTRL_EN.all,              0x00000000,    (NEW_DFE_DFE_EST_CTRL_EN_REG_DFE_EST_RESULT_SHIFT_EN_Msk |
+                                                                       NEW_DFE_DFE_EST_CTRL_EN_REG_DFE_I2_Q2_IQ_RPT_EN_Msk)},
     {&NEW_DFE->REG_TPC_CTRL_COMMON.all,              0x00000000,    NEW_DFE_TPC_CTRL_COMMON_CFG_TPC_PWR_OFFSET_Msk},
     {&NEW_DFE->REG_NEW_DFE_TX_FILT_GAIN.all,         0x00000000,    NEW_DFE_NEW_DFE_TX_FILT_GAIN_CFG_NEW_TXMASK_FLT_EN_Msk},
     {&NEW_DFE->REG_TX_CFR_COMMON_13.all,             0x00000000,    NEW_DFE_TX_CFR_COMMON_13_CFGHCEN_Msk},
@@ -1158,7 +1168,7 @@ __STATIC void wf_cali_cmn_rf_init(uint8_t cali_mode, uint16_t freq, uint8_t lna_
     wf_cali_set_channel(freq);
     /* Note: calibration should has this channel settle initial time */
     rf_udelay(100);
-    //CLOGD("cali_cmn_rf_init\n");
+    //RF_LOGD("cali_cmn_rf_init\n");
 }
 
 __STATIC void wf_m1_est_init(uint8_t src_sel, uint8_t len_pow)
@@ -1201,7 +1211,7 @@ __STATIC void bt_cali_cmn_rf_init(uint8_t cali_mode, uint16_t freq, uint8_t lna_
     bt_rf_set_channel(freq);
     /*Note: RF initial time */
     rf_udelay(50);
-    //CLOGD("cali_cmn_rf_init\n");
+    //RF_LOGD("cali_cmn_rf_init\n");
 }
 #endif
 
@@ -1230,14 +1240,15 @@ __STATIC int8_t wf_cali_wait_iq_done(void)
         rf_udelay(10);
 
         if (timeout > HW_TIMEOUT) {
-            CLOGI("wait calibration complete timeout!\n");
+            RF_LOGI("wait calibration complete timeout!\n");
             goto cali_fail;
         }
     } while (NEW_DFE->REG_DUMP_EST_RESULT_VLD_RPT.bit.DFE_DCI_DCQ_RESULT_VLD_RPT != 1);
-    //CLOGW("wait calibration complete(%d)\n", timeout);
+    //RF_LOGW("wait calibration complete(%d)\n", timeout);
     NEW_DFE->REG_DFE_EST_DUMP_EN.bit.REG_DFE_EST_DUMP_EN = 0;
     return 0;
 cali_fail:
+    NEW_DFE->REG_DFE_EST_DUMP_EN.bit.REG_DFE_EST_DUMP_EN = 0;
     return -1;
 }
 
@@ -1256,16 +1267,17 @@ __STATIC int8_t wf_cali_wait_i2_q2_done(void)
     do {
         timeout++;
         rf_udelay(10);
-        //CLOGD("wait calibration complete...\n");
+        //RF_LOGD("wait calibration complete...\n");
         if (timeout > HW_TIMEOUT) {
-            CLOGI("wait calibration complete timeout!\n");
+            RF_LOGI("wait calibration complete timeout!\n");
             goto cali_fail;
         }
     } while (NEW_DFE->REG_DUMP_EST_RESULT_VLD_RPT.bit.DFE_I2_Q2_IQ_RESULT_VLD_RPT != 1);
-    CLOGD("calibration completed(%d)!\n", timeout);
+    RF_LOGD("calibration completed(%d)!\n", timeout);
     NEW_DFE->REG_DFE_EST_DUMP_EN.bit.REG_DFE_EST_DUMP_EN = 0;
     return 0;
 cali_fail:
+    NEW_DFE->REG_DFE_EST_DUMP_EN.bit.REG_DFE_EST_DUMP_EN = 0;
     return -1;
 }
 #endif
@@ -1279,14 +1291,14 @@ int8_t bt_cali_trigger_nodump(void)
     do {
         timeout++;
         rf_udelay(1);
-        //CLOGD("wait calibration complete...\n");
+        //RF_LOGD("wait calibration complete...\n");
         if (timeout > HW_TIMEOUT) {
-            CLOGD("wait calibration complete timeout!\n");
+            RF_LOGD("wait calibration complete timeout!\n");
             goto cali_fail;
         }
 
     } while (!BT_MODEM->REG_CALIB_CFG0.bit.CALIBR_DONE);
-    //CLOGD("calibration completed(%d)!\n", timeout);
+    //RF_LOGD("calibration completed(%d)!\n", timeout);
     return 0;
 cali_fail:
     return -1;
@@ -1328,8 +1340,8 @@ __STATIC int8_t wf_cali_rxdcoc_measure(int32_t *dc_i, int32_t *dc_q, int8_t word
         *dc_i = SIGN28(NEW_DFE->REG_EST_RESULT_I_RPT.bit.DFE_EST_I_RPT);
     if (dc_q)
         *dc_q = SIGN28(NEW_DFE->REG_EST_RESULT_Q_RPT.bit.DFE_EST_Q_RPT);
-    //CLOGD("dc_i=%d\n", *dc_i);
-    //CLOGD("dc_q=%d\n", *dc_q);
+    //RF_LOGD("dc_i=%d\n", *dc_i);
+    //RF_LOGD("dc_q=%d\n", *dc_q);
 
     return 0;
 }
@@ -1345,8 +1357,8 @@ __STATIC int8_t bt_cali_rxdcoc_measure(int32_t *dc_i, int32_t *dc_q, int8_t word
         *dc_i = SIGN(BT_MODEM->REG_BT_RX_GLB_CFG0.bit.RX_DC_EST2SOFT_I, DC_SIGN_BIT);
     if (dc_q)
         *dc_q = SIGN(BT_MODEM->REG_BT_RX_GLB_CFG0.bit.RX_DC_EST2SOFT_Q, DC_SIGN_BIT);
-    //CLOGD("dc_i=%d\n", *dc_i);
-    //CLOGD("dc_q=%d\n", *dc_q);
+    //RF_LOGD("dc_i=%d\n", *dc_i);
+    //RF_LOGD("dc_q=%d\n", *dc_q);
     return 0;
 }
 #endif
@@ -1370,7 +1382,7 @@ __STATIC int8_t wf_cali_rxdcoc_detect_interference(int8_t *word_i, int8_t *word_
     // Set the threshold to 300000, it's about -20dBm for RF signal.
     if (read_val_i > 300000 || read_val_q > 300000) {
         //If the interference is strong, it should discard the results.
-        CLOGI("RXDCOC cali failed: %lld %lld \n", read_val_i, read_val_q);
+        RF_LOGI("RXDCOC cali failed: %lld %lld \n", read_val_i, read_val_q);
         return -1;
     }
     return 0;
@@ -1629,11 +1641,11 @@ void wf_cali_read_est_value(int32_t *I, int32_t *Q, int32_t *I2, int32_t *Q2, in
     *I2 = NEW_DFE->REG_EST_RESULT_I2_L_RPT.bit.DFE_EST_I2_L_RPT;
     *Q2 = NEW_DFE->REG_EST_RESULT_Q2_L_RPT.bit.DFE_EST_Q2_L_RPT;
     *IQ = (int32_t)(NEW_DFE->REG_EST_RESULT_IQ_L_RPT.bit.DFE_EST_IQ_L_RPT);
-    CLOGD("est I=%ld\n", *I);
-    CLOGD("est Q=%ld\n", *Q);
-    CLOGD("est I2=%ld\n", *I2);
-    CLOGD("est Q2=%ld\n", *Q2);
-    CLOGD("est IQ=%ld\n", *IQ);
+    RF_LOGD("est I=%ld\n", *I);
+    RF_LOGD("est Q=%ld\n", *Q);
+    RF_LOGD("est I2=%ld\n", *I2);
+    RF_LOGD("est Q2=%ld\n", *Q2);
+    RF_LOGD("est IQ=%ld\n", *IQ);
     return;
 }
 
@@ -1642,9 +1654,9 @@ void wf_est_remove_dc(int32_t *Isq, int32_t *Qsq, int32_t *IxQ, int32_t *I, int3
     *Isq = *I2 - *I * *I;
     *Qsq = *Q2 - *Q * *Q;
     *IxQ = *IQ - *I * *Q;
-    CLOGD("Isq=%ld\n", *Isq);
-    CLOGD("Qsq=%ld\n", *Qsq);
-    CLOGD("IxQ=%ld\n", *IxQ);
+    RF_LOGD("Isq=%ld\n", *Isq);
+    RF_LOGD("Qsq=%ld\n", *Qsq);
+    RF_LOGD("IxQ=%ld\n", *IxQ);
     return;
 }
 
@@ -1673,7 +1685,7 @@ int32_t wf_cali_read_hw_power(void)
 
     i2 = NEW_DFE->REG_EST_RESULT_I2_L_RPT.bit.DFE_EST_I2_L_RPT;
     q2 = NEW_DFE->REG_EST_RESULT_Q2_L_RPT.bit.DFE_EST_Q2_L_RPT;
-    CLOGD("power=%ld\n", i2+q2);
+    RF_LOGD("power=%ld\n", i2+q2);
     return (i2 + q2);
 }
 
@@ -1689,7 +1701,7 @@ int32_t wf_cali_read_hw_power_without_dc(void)
     i2 = i2 - i * i;
     q2 = q2 - q * q;
     power = i2 + q2;
-    CLOGD("power=%ld\n", power);
+    RF_LOGD("power=%ld\n", power);
     return (power);
 }
 #endif
@@ -2016,7 +2028,7 @@ __STATIC int8_t wf_cali_txiq_fb_init(uint8_t dbg, uint8_t abb_gain)
     RFIF->REG_RX_LOGIC51.bit.RF_RX_LNA_DCOC_EN_FORCE = 1;
     RFIF->REG_RX_LOGIC51.bit.REG_RF_RX_LNA_DCOC_EN_WF_0 = 1;
     SYS_NODFT->REG_PLL_CTRL1.bit.REG_MPLL_TTG_FCEN = 0;
-    //CLOGD("wf_cali_txiq_fb_init\n");
+    //RF_LOGD("wf_cali_txiq_fb_init\n");
     return 0;
 }
 
@@ -2333,7 +2345,7 @@ __STATIC void macbypass_tx_one_frame(uint8_t tx_pwr, uint8_t mcs)
         }
     }
     MEM_WR32((WIFI_MACBYPASS_BASE+0x0000), 0x100); //macbyp_ctrl_set(0x100);
-    //CLOGD("macbypass_tx_one_frame (%d)done\n", i);
+    //RF_LOGD("macbypass_tx_one_frame (%d)done\n", i);
     return;
 }
 
@@ -2353,6 +2365,13 @@ __STATIC int8_t wf_cali_txiq_send_testtone(uint8_t tx_pwr, int8_t dir)
 {
     NEW_DFE->REG_DFE_TX_PWR_INDEX.bit.REG_TX_PWR_INDEX = (tx_pwr<<2);
     wf_forge_tone(wf_txiq_ttg_data, dir, 0);
+    return 0;
+}
+
+__STATIC int8_t wf_cali_txdc_send_testtone(uint8_t tx_pwr)
+{
+    NEW_DFE->REG_DFE_TX_PWR_INDEX.bit.REG_TX_PWR_INDEX = (tx_pwr<<2);
+    wf_forge_tone(wf_txdc_ttg_data, 0, 0);
     return 0;
 }
 
@@ -2430,7 +2449,7 @@ __STATIC int8_t wf_cali_txiq_tx_init(int8_t pwr_level)
     wf_cali_txiq_ttg_fb_enable();
     wf_cali_ttg_replace_rxlo();
     wf_m1_est_init(4, 12);
-    wf_cali_cmn_rf_init(TX_IQ_TTG_CALI/*mode*/, 2442/*freq*/, 4/*lna*/, 13/*abb_bq*/, 10/*abb_buf*/);
+    wf_cali_cmn_rf_init(TX_IQ_TTG_CALI/*mode*/, WF_TX_TTG_CALI_FREQ/*freq*/, 4/*lna*/, 13/*abb_bq*/, 10/*abb_buf*/);
     if (pwr_level >= RF_TXIQ_HIGH_PWR_MIN_DBM)
         set_abb_1st_gain(10);
     else if (pwr_level <= RF_TXIQ_LOW_PWR_MAX_DBM)
@@ -2441,11 +2460,11 @@ __STATIC int8_t wf_cali_txiq_tx_init(int8_t pwr_level)
     NEW_DFE->REG_CALIBR_TX_0.bit.CALIBR_END_POS = 127;
     NEW_DFE->REG_CALIBR_FORCE_MODULE_EN.bit.REG_CALIBR_FORCE_MODULE_EN = 1;
     NEW_DFE->REG_DFE_EST_CTRL_EN.bit.REG_DFE_EST_RESULT_SHIFT_EN = 0;
-    NEW_DFE->REG_RX_CALIBR_FREQSHIFT.bit.RX_CALIBR_FREQ_SHIFT_STEP = 0x2CCCCD; //int(round((1.75e6 / 40e6) * 2 ** 26))
+    NEW_DFE->REG_RX_CALIBR_FREQSHIFT.bit.RX_CALIBR_FREQ_SHIFT_STEP = WF_TXIQ_TTG_RX_FREQ_SHIFT_STEP; //int(round((1.75e6 / 40e6) * 2 ** 26))
     NEW_DFE->REG_RX_CALIBR_FREQSHIFT.bit.RX_CALIBR_FO_BYPASS = 0;
     //NEW_DFE->REG_DFE_EST_LEN.bit.REG_EST_LEN_POWER = 14; //16384 samples
     wf_cali_txiq_send_testtone(pwr_level, 0);
-    //CLOGD("wf_cali_txiq_tx_init\n");
+    //RF_LOGD("wf_cali_txiq_tx_init\n");
     return 0;
 }
 
@@ -2459,8 +2478,8 @@ __STATIC int8_t wf_cali_txiq_tx_measure(uint32_t *irr)
     dc_i = SIGN28(NEW_DFE->REG_EST_RESULT_I_RPT.bit.DFE_EST_I_RPT);
     dc_q = SIGN28(NEW_DFE->REG_EST_RESULT_Q_RPT.bit.DFE_EST_Q_RPT);
     *irr = (uint32_t)(((int64_t)(dc_i) * (int64_t)(dc_i) + (int64_t)(dc_q) * (int64_t)(dc_q))>>8);
-    CLOGD("dc_i=%ld, dc_q=%ld, irr=%u", dc_i, dc_q, *irr);
-    //CLOGD("wf_cali_txiq_tx_measure\n");
+    RF_LOGD("dc_i=%ld, dc_q=%ld, irr=%u", dc_i, dc_q, *irr);
+    //RF_LOGD("wf_cali_txiq_tx_measure\n");
     return 0;
 }
 
@@ -2475,7 +2494,62 @@ __STATIC int8_t wf_cali_txiq_tx_deinit(void)
     RFIF->REG_RX_LOGIC52.bit.RF_RX_ABB_1ST_GC_WF_FORCE = 0;
     wf_cali_ttg_replace_rxlo_dis();
     wf_cali_txiq_ttg_fb_disable();
-    //CLOGD("wf_cali_txiq_tx_deinit\n");
+    //RF_LOGD("wf_cali_txiq_tx_deinit\n");
+    return 0;
+}
+
+__STATIC int8_t wf_cali_txdc_tx_init(int8_t pwr_level)
+{
+    complexint16 zero_dc = {0};
+
+    wf_cali_txdc_result(&zero_dc, RF_TXDC_PWR_RANGE_ALL);
+    wf_cali_txiq_ttg_fb_enable();
+    wf_cali_ttg_replace_rxlo();
+    wf_m1_est_init(4, 12);
+    wf_cali_cmn_rf_init(TX_IQ_TTG_CALI/*mode*/, WF_TX_TTG_CALI_FREQ/*freq*/, 4/*lna*/, 13/*abb_bq*/, 10/*abb_buf*/);
+    if (pwr_level >= RF_TXIQ_HIGH_PWR_MIN_DBM)
+        set_abb_1st_gain(10);
+    else if (pwr_level <= RF_TXIQ_LOW_PWR_MAX_DBM)
+        set_abb_1st_gain(1);
+    else
+        set_abb_1st_gain(6);
+    NEW_DFE->REG_CALIBR_TX_0.bit.CALIBR_START_POS = 0;
+    NEW_DFE->REG_CALIBR_TX_0.bit.CALIBR_END_POS = 127;
+    NEW_DFE->REG_CALIBR_FORCE_MODULE_EN.bit.REG_CALIBR_FORCE_MODULE_EN = 1;
+    /* TXDC uses the full precision accumulator for both the ADC gate and fit. */
+    NEW_DFE->REG_DFE_EST_CTRL_EN.bit.REG_DFE_EST_RESULT_SHIFT_EN = 0;
+    NEW_DFE->REG_DFE_EST_CTRL_EN.bit.REG_DFE_I2_Q2_IQ_RPT_EN = 1;
+    NEW_DFE->REG_RX_CALIBR_FREQSHIFT.bit.RX_CALIBR_FREQ_SHIFT_STEP = WF_TXDC_TTG_RX_FREQ_SHIFT_STEP;
+    NEW_DFE->REG_RX_CALIBR_FREQSHIFT.bit.RX_CALIBR_FO_BYPASS = 0;
+    wf_cali_txdc_send_testtone(pwr_level);
+    return 0;
+}
+
+__STATIC int8_t wf_cali_txdc_tx_measure(int32_t *dc_i, int32_t *dc_q)
+{
+    if (!dc_i || !dc_q)
+        return -1;
+
+    if (wf_cali_wait_i2_q2_done()) {
+        return -1;
+    }
+
+    *dc_i = SIGN28(NEW_DFE->REG_EST_RESULT_I_RPT.bit.DFE_EST_I_RPT);
+    *dc_q = SIGN28(NEW_DFE->REG_EST_RESULT_Q_RPT.bit.DFE_EST_Q_RPT);
+    RF_LOGD("txdc_dc_i=%d, txdc_dc_q=%d", *dc_i, *dc_q);
+    return 0;
+}
+
+__STATIC int8_t wf_cali_txdc_tx_deinit(void)
+{
+    wf_cali_work_en(0);
+    NEW_DFE->REG_CALIBR_FORCE_MODULE_EN.bit.REG_CALIBR_FORCE_MODULE_EN = 0;
+    NEW_DFE->REG_RX_CALIBR_FREQSHIFT.bit.RX_CALIBR_FREQ_SHIFT_STEP = 0;
+    NEW_DFE->REG_RX_CALIBR_FREQSHIFT.bit.RX_CALIBR_FO_BYPASS = 1;
+    RFIF->REG_RX_LOGIC52.bit.REG_RF_RX_ABB_1ST_GC_WF_0 = 0xa;
+    RFIF->REG_RX_LOGIC52.bit.RF_RX_ABB_1ST_GC_WF_FORCE = 0;
+    wf_cali_ttg_replace_rxlo_dis();
+    wf_cali_txiq_ttg_fb_disable();
     return 0;
 }
 
@@ -2516,7 +2590,7 @@ __STATIC int8_t wf_cali_txiq_dump_data(int32_t *Isq, int32_t *Qsq, int32_t *IxQ)
     I_mean = I_sum / (MEM_DUMP_LEN - 2048);
     Q_mean = Q_sum / (MEM_DUMP_LEN - 2048);
 
-    CLOGD("I_mean=%d Q_mean=%d\n", I_mean, Q_mean);
+    RF_LOGD("I_mean=%d Q_mean=%d\n", I_mean, Q_mean);
     for (i = 1024; i < MEM_DUMP_LEN-1024; i++)
     {
         uint32_t tmp_code = code[i];
@@ -2531,11 +2605,11 @@ __STATIC int8_t wf_cali_txiq_dump_data(int32_t *Isq, int32_t *Qsq, int32_t *IxQ)
     }
 
     if (Isq_sum == 0 || Qsq_sum == 0) {
-        CLOGD("dump abort since Isq=%d and Qsq=%d\n!", Isq_sum, Qsq_sum);
+        RF_LOGD("dump abort since Isq=%d and Qsq=%d\n!", Isq_sum, Qsq_sum);
         goto bail;
     }
     sum_bits = max(flsll(Isq_sum), flsll(Qsq_sum));
-    CLOGD("sum_bits=%d\n", sum_bits);
+    RF_LOGD("sum_bits=%d\n", sum_bits);
     if (sum_bits <= 32)
         bit_shift = 0;
     else
@@ -2690,7 +2764,7 @@ static void wf_cali_remap_dpd_cfg(P_RF_CALI_DPD_CFG entry, int8_t shift_table)
     if (entry->tssi > 22)
         entry->tssi = 22;
     wf_cali_txdpd_map_pred_lut((uint32_t)entry->pwr_idx, (uint32_t)entry->pred_lut_idx);
-    //CLOGI("DPD TSSI=%d, PWR_IDX=%d, LUT_IDX=%d\n", entry->tssi, entry->pwr_idx, entry->pred_lut_idx);
+    //RF_LOGI("DPD TSSI=%d, PWR_IDX=%d, LUT_IDX=%d\n", entry->tssi, entry->pwr_idx, entry->pred_lut_idx);
 }
 
 static int8_t wf_cali_txdpd_remap_table(P_RF_CALI_DPD_CFG dst, P_RF_CALI_DPD_CFG src, uint8_t cnt, int8_t shift_table)
@@ -2711,7 +2785,7 @@ static int8_t wf_cali_txdpd_remap_table(P_RF_CALI_DPD_CFG dst, P_RF_CALI_DPD_CFG
         if ((int32_t)rest_pred_lut_idx < 0)
             break;
         wf_cali_txdpd_map_pred_lut(rest_pwr_idx, rest_pred_lut_idx);
-        //CLOGI("DPD rest PWR_IDX=%d, LUT_IDX=%d\n", rest_pwr_idx, rest_pred_lut_idx);
+        //RF_LOGI("DPD rest PWR_IDX=%d, LUT_IDX=%d\n", rest_pwr_idx, rest_pred_lut_idx);
     }
     return 0;
 }
@@ -2746,7 +2820,7 @@ __STATIC void wf_cali_save_mac_state_and_force_idle(void)
 __STATIC void wf_cali_restore_mac_state(void)
 {
     WIFI_MAC_CORE->REG_STATECNTRLREG.bit.NEXTSTATE = saved_cur_mac_state;
-    CLOGD("saved_cur_mac_state=%d, restored WIFI_MAC_CORE->REG_STATECNTRLREG=0x%x\n", saved_cur_mac_state, WIFI_MAC_CORE->REG_STATECNTRLREG.all);
+    RF_LOGD("saved_cur_mac_state=%d, restored WIFI_MAC_CORE->REG_STATECNTRLREG=0x%x\n", saved_cur_mac_state, WIFI_MAC_CORE->REG_STATECNTRLREG.all);
     WIFI_MAC_PL->REG_GENINTACKREG.bit.IDLEINTERRUPT = 1;
     WIFI_MAC_PL->REG_GENINTENABLEREG.all = saved_idle_interrupt_mask;
 }
@@ -2779,7 +2853,7 @@ __STATIC int8_t wf_cali_txdpd_init(uint8_t fb_delay)
     NEW_DFE->REG_M0_M1_DUMP_AND_TRIG_SEL.bit.REG_M1_DUMP_SEL = 4;
     NEW_DFE->REG_MP_DPD_TX2FB_DLY.bit.REG_MP_DPD_TX2FB_DELAY = 25;
     rf_udelay(100);
-    //CLOGD("wf_cali_txdpd_init\n");
+    //RF_LOGD("wf_cali_txdpd_init\n");
     return 0;
 }
 
@@ -2798,7 +2872,7 @@ __STATIC int8_t wf_cali_txdpd_adjust_gain(int8_t pwr_delta)
             abb_1st_val = (uint8_t)((int8_t)abb_1st_val-((pwr_delta+1)>>1));
         }
         set_abb_1st_gain(abb_1st_val);
-        //CLOGI("set abb_1st_gain=%d\n", abb_1st_val);
+        //RF_LOGI("set abb_1st_gain=%d\n", abb_1st_val);
     }
     else {
         if (((int8_t)abb_bq_val+(pwr_delta>>1)) < 0) {
@@ -2841,8 +2915,8 @@ __STATIC int8_t wf_cali_txdpd_adjust_gain(int8_t pwr_delta)
         }
         set_abb_bq_gain(abb_bq_val);
         set_abb_buf_gain(abb_buf_val);
-        //CLOGI("set abb_bq_gain=%d\n", abb_bq_val);
-        //CLOGI("set abb_buf_gain=%d\n", abb_buf_val);
+        //RF_LOGI("set abb_bq_gain=%d\n", abb_bq_val);
+        //RF_LOGI("set abb_buf_gain=%d\n", abb_buf_val);
     }
     return 0;
 }
@@ -2867,14 +2941,14 @@ __STATIC int8_t wf_cali_txdpd_measure(int8_t pwr_idx)
         if (NEW_DFE->REG_DUMP_EST_RESULT_VLD_RPT.bit.DFE_DUMP_AFIFO_FULL_CNT_RPT == 0)
             break;
         else
-            CLOGI("wf_cali_txdpd_measure failed since afifo full\n");
+            RF_LOGI("wf_cali_txdpd_measure failed since afifo full\n");
     }
     if (capture_cnt >= TXDPD_MAX_CAP_CNY) {
-        CLOGW("[FinalFault]wf_cali_txdpd_measure failed since afifo full\n");
+        RF_LOGW("[FinalFault]wf_cali_txdpd_measure failed since afifo full\n");
         goto fail;
     }
 
-    //CLOGD("wf_cali_txdpd_measure\n");
+    //RF_LOGD("wf_cali_txdpd_measure\n");
     return 0;
 fail:
     return -1;
@@ -3052,6 +3126,7 @@ int8_t wf_cali_txdc_result(void *comp_dc, uint8_t range)
     BT_MODEM->REG_TX_CFG5.bit.TX_DCVALUE_Q = (p_dc_comp->im & 0x0fff)<<3;
     g_bt_txdc_comp.dac_i = BT_MODEM->REG_TX_CFG5.bit.TX_DCVALUE_I;
     g_bt_txdc_comp.dac_q = BT_MODEM->REG_TX_CFG5.bit.TX_DCVALUE_Q;
+    CLOGI("g_bt_txdc_comp.dac_i=%u, dac_q=%u\n", g_bt_txdc_comp.dac_i, g_bt_txdc_comp.dac_q);
     #endif
     return 0;
 }
@@ -3204,7 +3279,7 @@ __STATIC void wf_cali_env_init(void)
 
     NEW_DFE->REG_NEW_DFE_TX_FILT_GAIN.bit.CFG_NEW_TXMASK_FLT_EN = 0;
     NEW_DFE->REG_NEW_DFE_INTERRUPT.bit.IRQMACCCATIMEOUTEN = 0;
-    //CLOGD("wf_cali_env_init\n");
+    //RF_LOGD("wf_cali_env_init\n");
 }
 #endif
 
@@ -3223,7 +3298,7 @@ __STATIC void bt_cali_env_init(void)
     RFIF->REG_CTRL0.bit.BT_WF_FORCE = 1;
     /* set BBPLL clk 96M */
     BT_MODEM->REG_TOP_CFG0.bit.TOP_NORMAL_WORK_EN = 0;
-    //CLOGD("bt_cali_env_init\n");
+    //RF_LOGD("bt_cali_env_init\n");
 }
 #endif
 
@@ -3244,7 +3319,7 @@ __STATIC void wf_cali_env_deinit(void)
     NEW_DFE->REG_DFE_ARB_EN.bit.REG_DFE_ARB_EN = 0;
     restore_reg_config();
     //rwnxl_reset_evt(0);
-    //CLOGD("wf_cali_env_deinit\n");
+    //RF_LOGD("wf_cali_env_deinit\n");
 }
 #endif
 #if RFCALI_BT_EN
@@ -3263,7 +3338,7 @@ __STATIC void bt_cali_env_deinit(void)
     RFIF->REG_CTRL0.bit.WF_START = 1;
 #endif
     restore_reg_config();
-    //CLOGD("bt_cali_env_deinit\n");
+    //RF_LOGD("bt_cali_env_deinit\n");
 }
 #endif
 
@@ -3295,6 +3370,9 @@ RF_CALI_OPS wf_cali_ops = {
     .txdpd_remap_pred = wf_cali_txdpd_remap_pred,
     .txdpd_init = wf_cali_txdpd_init,
     .txdcdpd_toggle_mixen = wf_cali_txdcdpd_toggle_mixen,
+    .txdc_tx_init = wf_cali_txdc_tx_init,
+    .txdc_tx_measure = wf_cali_txdc_tx_measure,
+    .txdc_tx_deinit = wf_cali_txdc_tx_deinit,
     .txdpd_adjust_gain = wf_cali_txdpd_adjust_gain,
     .txdpd_measure = wf_cali_txdpd_measure,
     .txdpd_result = wf_cali_txdpd_result,

@@ -52,6 +52,31 @@ static cJSON *text_result(const char *name, const char *text, bool error)
     return result;
 }
 
+static cJSON *login_structured_result(const char *name, const char *text, bool error,
+                                      const char *field_name, const char *field_value)
+{
+    if (!field_name || !field_value || !field_value[0]) return NULL;
+    cJSON *result = text_result(name, text, error);
+    cJSON *structured = result ? cJSON_CreateObject() : NULL;
+    if (!result || !structured || !cJSON_AddStringToObject(structured, field_name, field_value)) {
+        cJSON_Delete(result);
+        cJSON_Delete(structured);
+        return NULL;
+    }
+    cJSON_AddItemToObject(result, "structuredContent", structured);
+    return result;
+}
+
+static cJSON *login_success_result(const char *name, const char *access_token)
+{
+    return login_structured_result(name, "网易云音乐登录成功", false, "access_token", access_token);
+}
+
+static cJSON *login_error_result(const char *name, const char *text, const char *error_code)
+{
+    return login_structured_result(name, text, true, "error_code", error_code);
+}
+
 static cJSON *login_list(const char *name)
 {
     cJSON *tool = mcp_tool_list_info_create_default(name, "展示网易云音乐登录二维码并保存扫码登录令牌");
@@ -213,10 +238,12 @@ static void login_poll_delay(uint64_t deadline, TickType_t started, TickType_t l
         vTaskDelay(pdMS_TO_TICKS(100));
 }
 
-static cJSON *login_run(const char *id, const char *name, cJSON *args, bool *terminal)
+static cJSON *login_run(const char *id, const char *name, cJSON *args,
+                        bool *terminal, const char **ui_message)
 {
     (void)id;
     *terminal = false;
+    if (ui_message) *ui_message = NETEASE_ERROR_TEXT;
     const cJSON *short_url = mcp_tool_call_args_get(args, "qrcode_url");
     const cJSON *uni_key = mcp_tool_call_args_get(args, "uni_key");
     const cJSON *expire = mcp_tool_call_args_get(args, "expire_seconds");
@@ -226,19 +253,25 @@ static cJSON *login_run(const char *id, const char *name, cJSON *args, bool *ter
                         login_now_seconds() + login_lifetime_seconds(expire);
     const char *url = cJSON_IsString(short_url) ? short_url->valuestring : NULL;
     if ((!resume_pending && (!url || !url[0])) ||
-        !cJSON_IsString(uni_key) || !uni_key->valuestring[0])
-        return text_result(name, "网易云登录参数无效", true);
+        !cJSON_IsString(uni_key) || !uni_key->valuestring[0]) {
+        if (ui_message) *ui_message = "网易云登录参数无效";
+        return login_error_result(name, "网易云登录参数无效", "INVALID_PARAMS");
+    }
     if (login_cancelled) {
         *terminal = login_discard_pending;
-        return text_result(name, "已退出网易云扫码登录", true);
+        if (ui_message) *ui_message = "已退出网易云扫码登录";
+        return login_error_result(name, "已退出网易云扫码登录", "QR_EXPIRED");
     }
     if (login_now_seconds() >= deadline) {
         *terminal = true;
-        return text_result(name, "", true);
+        if (ui_message) *ui_message = "";
+        return login_error_result(name, "二维码已过期", "QR_EXPIRED");
     }
     if (!resume_pending) {
-        if (netease_music_token_clear() != 0)
-            return text_result(name, "网易云音乐登录状态清理失败，请稍后再试", true);
+        if (netease_music_token_clear() != 0) {
+            if (ui_message) *ui_message = "网易云音乐登录状态清理失败，请稍后再试";
+            return login_error_result(name, "网易云音乐登录状态清理失败，请稍后再试", "QR_POLL_FAILED");
+        }
         cJSON *payload = cJSON_CreateObject();
         if (!payload) return NULL;
         cJSON_AddStringToObject(payload, "url", url);
@@ -257,7 +290,8 @@ static cJSON *login_run(const char *id, const char *name, cJSON *args, bool *ter
         for (int i = 0; !login_expired(deadline, started, lifetime); ++i) {
             if (login_cancelled) {
                 *terminal = login_discard_pending;
-                return text_result(name, "已退出网易云扫码登录", true);
+                if (ui_message) *ui_message = "已退出网易云扫码登录";
+                return login_error_result(name, "已退出网易云扫码登录", "QR_EXPIRED");
             }
             char biz[256], signed_url[1024], response[2048] = {0};
             cJSON *poll = cJSON_CreateObject();
@@ -268,7 +302,8 @@ static cJSON *login_run(const char *id, const char *name, cJSON *args, bool *ter
             if (!encoded) return NULL;
             if (strlen(encoded) >= sizeof(biz)) {
                 cJSON_free(encoded);
-                return text_result(name, "网易云登录参数过长", true);
+                if (ui_message) *ui_message = "网易云登录参数过长";
+                return login_error_result(name, "网易云登录参数过长", "INVALID_PARAMS");
             }
             strcpy(biz, encoded);
             cJSON_free(encoded);
@@ -276,13 +311,15 @@ static cJSON *login_run(const char *id, const char *name, cJSON *args, bool *ter
                                      biz, NULL, signed_url, sizeof(signed_url));
             if (login_cancelled) {
                 *terminal = login_discard_pending;
-                return text_result(name, "已退出网易云扫码登录", true);
+                if (ui_message) *ui_message = "已退出网易云扫码登录";
+                return login_error_result(name, "已退出网易云扫码登录", "QR_EXPIRED");
             }
             if (login_expired(deadline, started, lifetime)) break;
             int query_rc = sign_rc == 0 ? lsc_netease_get_json(signed_url, response, sizeof(response)) : -1;
             if (login_cancelled) {
                 *terminal = login_discard_pending;
-                return text_result(name, "已退出网易云扫码登录", true);
+                if (ui_message) *ui_message = "已退出网易云扫码登录";
+                return login_error_result(name, "已退出网易云扫码登录", "QR_EXPIRED");
             }
             if (sign_rc == 0 && query_rc == 0) {
                 cJSON *root = cJSON_Parse(response);
@@ -312,7 +349,8 @@ static cJSON *login_run(const char *id, const char *name, cJSON *args, bool *ter
                     }
 
                     netease_play_tone(NETEASE_TONE_ERROR);
-                    return text_result(name, NETEASE_ERROR_TEXT, true);
+                    if (ui_message) *ui_message = NETEASE_ERROR_TEXT;
+                    return login_error_result(name, NETEASE_ERROR_TEXT, "QR_POLL_FAILED");
                 }
                 cJSON *data = root ? cJSON_GetObjectItem(root, "data") : NULL;
                 cJSON *code = data ? cJSON_GetObjectItem(data, "code") : NULL;
@@ -325,7 +363,8 @@ static cJSON *login_run(const char *id, const char *name, cJSON *args, bool *ter
                          root != NULL, cJSON_IsObject(data), cJSON_IsNumber(code) ? code->valueint : -1);
                     cJSON_Delete(root);
 
-                    return text_result(name, NETEASE_ERROR_TEXT, true);
+                    if (ui_message) *ui_message = NETEASE_ERROR_TEXT;
+                    return login_error_result(name, NETEASE_ERROR_TEXT, "QR_POLL_FAILED");
                 }
                 failures = 0;
                 last_code = code->valueint;
@@ -334,10 +373,13 @@ static cJSON *login_run(const char *id, const char *name, cJSON *args, bool *ter
                     *terminal = true;
                     cJSON_Delete(root);
 
-                    if (last_code == 800)
-                        return text_result(name, "", true);
+                    if (last_code == 800) {
+                        if (ui_message) *ui_message = "";
+                        return login_error_result(name, "二维码已过期", "QR_EXPIRED");
+                    }
                     netease_play_tone(NETEASE_TONE_ERROR);
-                    return text_result(name, NETEASE_ERROR_TEXT, true);
+                    if (ui_message) *ui_message = NETEASE_ERROR_TEXT;
+                    return login_error_result(name, NETEASE_ERROR_TEXT, "QR_POLL_FAILED");
                 }
                 if (last_code == 803) {
                     /* Haike may return tokens directly under data or nested
@@ -355,16 +397,19 @@ static cJSON *login_run(const char *id, const char *name, cJSON *args, bool *ter
                         netease_music_token_save(at->valuestring, rt->valuestring,
                             cJSON_IsNumber(et) ? (uint32_t)et->valueint : 604800) == 0) {
                         LOGW("netease login token saved");
+                        cJSON *res = login_success_result(name, at->valuestring);
                         *terminal = true;
                         netease_music_login_pending_clear();
                         cJSON_Delete(root);
 
                         netease_play_tone(NETEASE_TONE_SUCCESS);
-                        return text_result(name, NETEASE_SUCCESS_TEXT, false);
+                        if (ui_message) *ui_message = NETEASE_SUCCESS_TEXT;
+                        return res;
                     }
                     cJSON_Delete(root);
 
-                    return text_result(name, NETEASE_ERROR_TEXT, true);
+                    if (ui_message) *ui_message = NETEASE_ERROR_TEXT;
+                    return login_error_result(name, NETEASE_ERROR_TEXT, "QR_POLL_FAILED");
                 }
                 cJSON_Delete(root);
             } else {
@@ -378,28 +423,30 @@ static cJSON *login_run(const char *id, const char *name, cJSON *args, bool *ter
                 }
 
                 netease_play_tone(NETEASE_TONE_ERROR);
-                return text_result(name, NETEASE_ERROR_TEXT, true);
+                if (ui_message) *ui_message = NETEASE_ERROR_TEXT;
+                return login_error_result(name, NETEASE_ERROR_TEXT, "QR_POLL_FAILED");
             }
             login_poll_delay(deadline, started, lifetime);
         }
         if (login_cancelled) {
             *terminal = login_discard_pending;
-            return text_result(name, "已退出网易云扫码登录", true);
+            if (ui_message) *ui_message = "已退出网易云扫码登录";
+            return login_error_result(name, "已退出网易云扫码登录", "QR_EXPIRED");
         }
-        /* Local QR lifetime elapsed: close silently, even if the final poll
-         * failed. An empty terminal message means no result page or tone. */
-
+        /* Local QR lifetime elapsed: close UI silently while returning QR_EXPIRED
+         * to any waiting MCP caller. An empty UI message means no result page or tone. */
         *terminal = true;
-        return text_result(name, "", true);
+        if (ui_message) *ui_message = "";
+        return login_error_result(name, "二维码已过期", "QR_EXPIRED");
     }
-    return text_result(name, "已显示网易云音乐登录二维码", false);
 }
 
-static cJSON *login_copy_args(cJSON *args, bool background)
+static cJSON *login_copy_args(cJSON *args, bool background, const char *call_id)
 {
     cJSON *copy = cJSON_Duplicate(args, true);
     if (!copy) return NULL;
     cJSON_DeleteItemFromObject(copy, "resume_pending");
+    cJSON_DeleteItemFromObject(copy, "mcp_call_id");
     if (!cJSON_AddBoolToObject(copy, "resume_pending", background)) goto failed;
     if (!background) {
         const cJSON *expire = mcp_tool_call_args_get(copy, "expire_seconds");
@@ -408,6 +455,8 @@ static cJSON *login_copy_args(cJSON *args, bool background)
         snprintf(encoded_deadline, sizeof(encoded_deadline), "%llu", (unsigned long long)deadline);
         cJSON_DeleteItemFromObject(copy, "login_deadline");
         if (!cJSON_AddStringToObject(copy, "login_deadline", encoded_deadline)) goto failed;
+        if (call_id && call_id[0] &&
+            !cJSON_AddStringToObject(copy, "mcp_call_id", call_id)) goto failed;
     }
     return copy;
 failed:
@@ -433,7 +482,8 @@ static void login_worker(void *arg)
     cJSON *args = arg;
     for (;;) {
         bool terminal = false;
-        cJSON *result = login_run(NULL, NETEASE_LOGIN, args, &terminal);
+        const char *ui_message = NETEASE_ERROR_TEXT;
+        cJSON *result = login_run(NULL, NETEASE_LOGIN, args, &terminal, &ui_message);
         taskENTER_CRITICAL();
         cJSON *replacement = login_replacement;
         login_replacement = NULL;
@@ -452,23 +502,33 @@ static void login_worker(void *arg)
             LOGW("netease background login replaced by a new QR login");
             if (login_save_pending(args) == 0) continue;
             netease_play_tone(NETEASE_TONE_ERROR);
-            result = text_result(NETEASE_LOGIN, "网易云登录状态保存失败，请稍后再试", true);
+            ui_message = "网易云登录状态保存失败，请稍后再试";
+            result = login_error_result(NETEASE_LOGIN, ui_message, "QR_POLL_FAILED");
             terminal = false;
         }
         /* Keep the record on retryable failures or wakeup; only an actual
          * terminal result discards it. Replaced workers publish no result. */
         if (terminal) netease_music_login_pending_clear();
-        cJSON *content = result ? cJSON_GetObjectItem(result, "content") : NULL;
-        cJSON *item = cJSON_IsArray(content) ? cJSON_GetArrayItem(content, 0) : NULL;
-        cJSON *text = item ? cJSON_GetObjectItem(item, "text") : NULL;
-        const char *message = cJSON_IsString(text) ? text->valuestring : NETEASE_ERROR_TEXT;
+        const cJSON *call_id_item = cJSON_GetObjectItemCaseSensitive(args, "mcp_call_id");
+        const char *call_id = cJSON_IsString(call_id_item) && call_id_item->valuestring[0]
+                              ? call_id_item->valuestring : NULL;
+        if (call_id && !result) {
+            result = login_error_result(NETEASE_LOGIN, NETEASE_ERROR_TEXT, "QR_POLL_FAILED");
+        }
+        const char *message = ui_message ? ui_message : NETEASE_ERROR_TEXT;
         voice_msg_pub(VOICE_MSG_CLOUD_NETEASE_LOGIN_RESULT, (void *)message, strlen(message) + 1);
-        LOGW("netease login finished: error=%d", !result || cJSON_IsTrue(cJSON_GetObjectItem(result, "isError")));
-        cJSON_Delete(result);
-        cJSON_Delete(args);
+        LOGW("netease login finished: error=%d",
+             !result || cJSON_IsTrue(cJSON_GetObjectItem(result, "isError")));
+        /* Clear busy before returning the async MCP result so an immediate
+         * retry triggered by the response is not rejected as in-progress. */
         taskENTER_CRITICAL();
         login_busy = false;
         taskEXIT_CRITICAL();
+        if (call_id && result) {
+            (void)mcp_tool_call_result_response(call_id, result);
+        }
+        cJSON_Delete(result);
+        cJSON_Delete(args);
         break;
     }
     vTaskDelete(NULL);
@@ -476,7 +536,7 @@ static void login_worker(void *arg)
 
 /* Return 1 when a worker was started, 0 when another login is active, and -1
  * when the worker could not be created. */
-static int netease_login_start_worker(cJSON *args, bool end_chat_session)
+static int netease_login_start_worker(cJSON *args, const char *call_id, bool end_chat_session)
 {
     taskENTER_CRITICAL();
     bool busy = login_busy;
@@ -489,7 +549,7 @@ static int netease_login_start_worker(cJSON *args, bool end_chat_session)
     taskEXIT_CRITICAL();
     if (busy) return 0;
     netease_login_subscribe_events();
-    cJSON *copy = login_copy_args(args, !end_chat_session);
+    cJSON *copy = login_copy_args(args, !end_chat_session, call_id);
     int error = -1;
     if (!copy) goto failed;
     if (end_chat_session) {
@@ -540,26 +600,28 @@ void netease_music_resume_pending_login(void)
     }
     /* Allocation/task creation failures are retryable on the next cloud
      * authentication or boot; leave the original record intact. */
-    (void)netease_login_start_worker(args, false);
+    (void)netease_login_start_worker(args, NULL, false);
     cJSON_Delete(args);
 }
 
 static cJSON *login_call(const char *id, const char *name, cJSON *args)
 {
-    (void)id;
+    if (!id || !id[0]) {
+        return login_error_result(name, "网易云登录参数无效", "INVALID_PARAMS");
+    }
     const cJSON *url = mcp_tool_call_args_get(args, "qrcode_url");
     const cJSON *key = mcp_tool_call_args_get(args, "uni_key");
     if (!cJSON_IsString(url) || !url->valuestring[0] || strlen(url->valuestring) >= 512 ||
         !cJSON_IsString(key) || !key->valuestring[0] ||
         strlen(key->valuestring) >= NETEASE_LOGIN_KEY_MAX)
-        return text_result(name, "网易云登录参数无效", true);
+        return login_error_result(name, "网易云登录参数无效", "INVALID_PARAMS");
     taskENTER_CRITICAL();
     bool busy = login_busy;
     bool replaceable = busy && login_background && !login_replacement;
     taskEXIT_CRITICAL();
     if (replaceable) {
-        cJSON *replacement = login_copy_args(args, false);
-        if (!replacement) return text_result(name, "无法启动网易云登录任务", true);
+        cJSON *replacement = login_copy_args(args, false, id);
+        if (!replacement) return login_error_result(name, "无法启动网易云登录任务", "QR_POLL_FAILED");
         taskENTER_CRITICAL();
         bool accepted = login_busy && login_background && !login_replacement;
         if (accepted) {
@@ -572,18 +634,18 @@ static cJSON *login_call(const char *id, const char *name, cJSON *args)
             /* End only the accepting session; the worker only takes over
              * polling and must never terminate a later conversation. */
             voice_msg_pub(VOICE_MSG_CLOUD_MCP_CHAT_EXIT, NULL, 0);
-            return text_result(name, "已启动网易云扫码登录", false);
+            return NULL;
         }
         cJSON_Delete(replacement);
     }
-    if (busy) return text_result(name, "正在等待网易云扫码登录", true);
-    int started = netease_login_start_worker(args, true);
-    if (started == 0) return text_result(name, "正在等待网易云扫码登录", true);
+    if (busy) return login_error_result(name, "正在等待网易云扫码登录", "LOGIN_IN_PROGRESS");
+    int started = netease_login_start_worker(args, id, true);
+    if (started == 0) return login_error_result(name, "正在等待网易云扫码登录", "LOGIN_IN_PROGRESS");
     if (started < 0) {
-        if (started == -2) return text_result(name, "网易云登录状态保存失败，请稍后再试", true);
-        return text_result(name, "无法启动网易云登录任务", true);
+        if (started == -2) return login_error_result(name, "网易云登录状态保存失败，请稍后再试", "QR_POLL_FAILED");
+        return login_error_result(name, "无法启动网易云登录任务", "QR_POLL_FAILED");
     }
-    return text_result(name, "已启动网易云扫码登录", false);
+    return NULL;
 }
 
 static cJSON *play_list(const char *name)

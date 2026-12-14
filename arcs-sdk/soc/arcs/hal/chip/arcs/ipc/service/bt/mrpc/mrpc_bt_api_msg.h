@@ -8,119 +8,44 @@
 #include "mrpc.h"
 #include "btos_def.h"
 #include "bt_ipc_api.h"
+#include "bt_ctrl_at.h"
+
+typedef struct
+{
+    struct mrpc_req_msg hdr;
+    uint16_t cmd_id;
+    uint8_t * param;
+    uint32_t param_len;
+    uint8_t data_buffer[];
+} mrpc_bt_ctrl_set_api_req_t;
+
+typedef struct
+{
+    struct mrpc_resp_msg hdr;
+} mrpc_bt_ctrl_set_api_resp_t;
+
+typedef struct
+{
+    struct mrpc_req_msg hdr;
+    uint16_t cmd_id;
+} mrpc_bt_ctrl_get_api_req_t;
+
+typedef struct
+{
+    struct mrpc_resp_msg hdr;
+    bt_ctrl_rsp_t rsp;
+} mrpc_bt_ctrl_get_api_resp_t;
 
 typedef struct
 {
     struct mrpc_req_msg hdr;
     btos_task_id task_id;
-    void * event;
-    btos_msg_t * msg_body;
-    uint32_t msg_body_len;
-    TickType_t time_out;
-    uint8_t data_buffer[];
-} mrpc_btos_send_event_api_req_t;
+    btos_prio priority;
+} mrpc_bt_set_task_priority_api_req_t;
 
 typedef struct
 {
     struct mrpc_resp_msg hdr;
-} mrpc_btos_send_event_api_resp_t;
-
-typedef struct
-{
-    struct mrpc_req_msg hdr;
-    btos_task_id task_id;
-    uint16_t msg_id;
-    void * msg_body;
-    uint32_t msg_body_len;
-    TickType_t time_out;
-    uint8_t data_buffer[];
-} mrpc_btos_send_at_evt_api_req_t;
-
-typedef struct
-{
-    struct mrpc_resp_msg hdr;
-} mrpc_btos_send_at_evt_api_resp_t;
-
-typedef struct
-{
-    struct mrpc_req_msg hdr;
-    btos_task_id task_id;
-    uint16_t msg_id;
-    void * msg_body;
-    uint32_t msg_body_len;
-    TickType_t time_out;
-    uint8_t data_buffer[];
-} mrpc_btos_send_app_evt_api_req_t;
-
-typedef struct
-{
-    struct mrpc_resp_msg hdr;
-} mrpc_btos_send_app_evt_api_resp_t;
-
-typedef struct
-{
-    struct mrpc_req_msg hdr;
-} mrpc_llm_get_local_pub_addr_api_req_t;
-
-typedef struct
-{
-    struct mrpc_resp_msg hdr;
-    uint8_t bd_addr;
-} mrpc_llm_get_local_pub_addr_api_resp_t;
-
-typedef struct
-{
-    struct mrpc_req_msg hdr;
-} mrpc_ld_bd_addr_get_api_req_t;
-
-typedef struct
-{
-    struct mrpc_resp_msg hdr;
-    struct out_bd_addr bd_addr;
-} mrpc_ld_bd_addr_get_api_resp_t;
-
-typedef struct
-{
-    struct mrpc_req_msg hdr;
-} mrpc_bt_stack_if_get_env_api_req_t;
-
-typedef struct
-{
-    struct mrpc_resp_msg hdr;
-    void * env;
-} mrpc_bt_stack_if_get_env_api_resp_t;
-
-typedef struct
-{
-    struct mrpc_req_msg hdr;
-    uint32_t size;
-} mrpc_btos_malloc_api_req_t;
-
-typedef struct
-{
-    struct mrpc_resp_msg hdr;
-    void * buffer_ptr;
-} mrpc_btos_malloc_api_resp_t;
-
-typedef struct
-{
-    struct mrpc_req_msg hdr;
-    void * ptr;
-} mrpc_btos_free_api_req_t;
-
-typedef struct
-{
-    struct mrpc_resp_msg hdr;
-} mrpc_btos_free_api_resp_t;
-
-typedef struct
-{
-    struct mrpc_req_msg hdr;
-} mrpc_lsip_reset_api_req_t;
-
-typedef struct
-{
-    struct mrpc_resp_msg hdr;
-} mrpc_lsip_reset_api_resp_t;
+} mrpc_bt_set_task_priority_api_resp_t;
 
 #endif //__MRPC_BT_API_MSG_H__

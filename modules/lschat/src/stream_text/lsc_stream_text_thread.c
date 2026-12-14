@@ -53,7 +53,9 @@ static void lsc_stream_text_request_thread(void *arg)
 			continue;
 		}
 
+		lisa_mutex_lock(lock, LISA_WAIT_FOREVER);
 		set_curr_ctx(ctx);
+		lisa_mutex_unlock(lock);
 
 		lisa_mutex_lock(td_arg->busy_lock, LISA_WAIT_FOREVER);
 
@@ -62,8 +64,10 @@ static void lsc_stream_text_request_thread(void *arg)
 		if (err && ctx->cb) {
 			ctx->cb(SSE_EVT_ABORT, NULL, ctx->user);
 		}
-		lsc_stream_text_request_delete(ctx);
+		lisa_mutex_lock(lock, LISA_WAIT_FOREVER);
 		set_curr_ctx(NULL);
+		lisa_mutex_unlock(lock);
+		lsc_stream_text_request_delete(ctx);
 		if (err) {
 			LISA_NLOGE("request error: %d", err);
 		} else {
@@ -162,32 +166,33 @@ void lsc_stream_text_request_thread_deinit()
 
 void lsc_stream_text_request_thread_abort_all()
 {
+	if (!init) {
+		return;
+	}
+
 	/* lock */
 	lisa_mutex_lock(lock, LISA_WAIT_FOREVER);
 
-	/* clear queue and send abort msg */
-	struct lsc_stream_text_request_ctx abort_ctx;
-	while (lisa_queue_pop(queue, &abort_ctx, sizeof(struct lsc_stream_text_request_ctx), 0) == 0) {
-		LISA_NLOGI("stream text drop request url:%s", abort_ctx.url);
-		if (abort_ctx.cb) {
-			abort_ctx.cb(SSE_EVT_ABORT, NULL, abort_ctx.cb);
+	/* clear queued pointers and notify abort without blocking on in-flight HTTP */
+	struct lsc_stream_text_request_ctx *abort_ctx = NULL;
+	while (lisa_queue_pop(queue, &abort_ctx, sizeof(abort_ctx), 0) == 0) {
+		if (abort_ctx) {
+			LISA_NLOGI("stream text drop request url:%s", abort_ctx->url);
+			if (abort_ctx->cb) {
+				abort_ctx->cb(SSE_EVT_ABORT, NULL, abort_ctx->user);
+			}
+			lsc_stream_text_request_delete(abort_ctx);
 		}
 	}
 
-	if (lisa_mutex_lock(request_busy_lock, 0) != 0) {
-		struct lsc_stream_text_request_ctx *curr = get_curr_ctx();
-		if (curr) {
-			/* if a request is running, abort it */
-			if (lsc_stream_text_request_abort(curr)) {
-				LISA_NLOGE("send abort sem failed");
-			}
+	struct lsc_stream_text_request_ctx *curr = get_curr_ctx();
+	if (curr) {
+		/* Signal the running request to abort asynchronously; never wait
+		 * forever on request_busy_lock because the caller may run on the
+		 * voice session thread while old HTTP recv is stalled. */
+		if (lsc_stream_text_request_abort(curr)) {
+			LISA_NLOGE("send abort sem failed");
 		}
-
-		/* wait request thread idle */
-		lisa_mutex_lock(request_busy_lock, LISA_WAIT_FOREVER);
-		lisa_mutex_unlock(request_busy_lock);
-	} else {
-		lisa_mutex_unlock(request_busy_lock);
 	}
 
 	/* unlock */

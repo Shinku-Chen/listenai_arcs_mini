@@ -99,17 +99,21 @@ int8_t urpc_mbox_accept(urpc_server* server, urpc_connection* conn, urpc_frame* 
 
 int8_t urpc_mbox_peek_server(urpc_connection* s_conn, uint8_t* buf, uint16_t chn)
 {
-	uint32_t arg;
+	uint32_t arg = 0;
+	int32_t ret;
 
+	/* 队列满后的接收恢复必须使用本核 AP 的邮箱控制命令。 */
 	taskENTER_CRITICAL();
-	MBX_Control(s_conn, CSK_MBX_CP_CTRL_GET_RX, &arg);
-	if(!arg) {
+	ret = MBX_Control(s_conn, CSK_MBX_AP_CTRL_GET_RX, &arg);
+	if (ret == CSK_DRIVER_OK && !arg) {
 		// receive next
-		MBX_Receive(s_conn, buf, chn);
-		MBX_Control(s_conn, CSK_MBX_CP_CTRL_NOTIFY, NULL);
+		ret = MBX_Receive(s_conn, buf, chn);
+		if (ret == CSK_DRIVER_OK) {
+			ret = MBX_Control(s_conn, CSK_MBX_AP_CTRL_NOTIFY, NULL);
+		}
 	}
 	taskEXIT_CRITICAL();
-    return URPC_SUCCESS;
+    return ret;
 }
 
 /* Note that this would be PROGMEM for embedded platformds */

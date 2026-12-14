@@ -16,6 +16,7 @@
 #include "pm.h"
 #include "amp_shared.h"
 #include "PSRAMManager.h"
+#include "rtos_al.h"
 
 
 #ifndef CONFIG_PM_DEBUG
@@ -23,10 +24,10 @@
 #endif
 
 #ifndef PM_TRACE_GPIO_ON
-#define PM_TRACE_GPIO_ON      CONFIG_PM_DEBUG
+#define PM_TRACE_GPIO_ON      0
 #endif
 #ifndef PM_TRACE_HB_ON
-#define PM_TRACE_HB_ON        CONFIG_PM_DEBUG
+#define PM_TRACE_HB_ON        0
 #endif
 
 /* derived: any path that physically drives the AON trace pads */
@@ -39,6 +40,30 @@
 #define PM_SET_GPIOB(pin, level)
 #define PM_TOGGLE_GPIOB(pin)
 #endif
+
+/*
+ * pm_config_t only holds a few small enums, so the whole policy and a
+ * generation counter fit in one 32-bit word.  A plain aligned load/store is
+ * atomic for both cores, which is all the cross-core synchronization the PM
+ * policy needs.  Generation 0 is reserved for "not published yet".
+ */
+#define PM_CFG_MODE_POS       0
+#define PM_CFG_MODE_MSK       (0x3u << PM_CFG_MODE_POS)
+#define PM_CFG_CLOCK_POS      2
+#define PM_CFG_CLOCK_MSK      (0x7u << PM_CFG_CLOCK_POS)
+#define PM_CFG_AUTO_POS       5
+#define PM_CFG_AUTO_MSK       (0x1u << PM_CFG_AUTO_POS)
+#define PM_CFG_DBG_POS        6
+#define PM_CFG_DBG_MSK        (0x7u << PM_CFG_DBG_POS)
+#define PM_CFG_GEN_POS        9
+#define PM_CFG_GEN_MSK        (0x7FFFFFu << PM_CFG_GEN_POS)
+
+_Static_assert(PM_MODE_MAX <= (PM_CFG_MODE_MSK >> PM_CFG_MODE_POS) + 1,
+               "pm_mode_t no longer fits in the packed PM config");
+_Static_assert(PM_CLOCK_LEVEL_COUNT <= (PM_CFG_CLOCK_MSK >> PM_CFG_CLOCK_POS) + 1,
+               "pm_clock_level_t no longer fits in the packed PM config");
+_Static_assert(PM_DBG_MAX <= (PM_CFG_DBG_MSK >> PM_CFG_DBG_POS) + 1,
+               "dbg_level no longer fits in the packed PM config");
 
 #if CONFIG_PM_DEBUG
 #define pm_dbg(fmt, ...)    logDbg(fmt, ##__VA_ARGS__)
@@ -161,15 +186,7 @@ void pm_exc_dump(void);   /* called from the exception handler to revive UART */
 #define PM_UART_IDLE_TIME  1000000
 #define PM_GPIO_IDLE_TIME  1000000
 #define PM_RAM_RETENTION_BIT_MASK  0xFFFF
-#define PM_SNAPSHOT_MAGIC          0x504D534EU
 
-#ifndef PM_SNAPSHOT_LOCK
-#define PM_SNAPSHOT_LOCK()
-#endif
-
-#ifndef PM_SNAPSHOT_UNLOCK
-#define PM_SNAPSHOT_UNLOCK()
-#endif
 
 extern uint32_t __pm_snapshot_psram_start;
 extern uint32_t __pm_snapshot_psram_end;
@@ -235,6 +252,12 @@ enum {
 struct _pm_handler {
     uint32_t id; /*It's the identity and also the priority*/
     pm_handler_ops_t ops;
+    pm_sleep_func_t on_sleep;
+#if CONFIG_PM_DEBUG
+    uint64_t blocked_total;
+    uint64_t blocked_last_report_total;
+    uint64_t blocked_last_log_us;
+#endif
     struct _pm_handler *next;
 };
 
@@ -248,10 +271,11 @@ struct pm_env_t
     uint32_t wakeup_time;
     #endif
     uint64_t startup_time;
-    volatile pm_config_t *config;
+    volatile uint32_t *config;
     volatile struct pm_core_context *core_ctx;
     volatile pm_sleep_config_t *sleep_cfg;
     volatile uint32_t *last_wakeup_cause;
+    rtos_mutex mode_change_mutex;
     pm_gpio_retention_t gpio_retention[PM_GPIO_RETENTION_MAX];
 };
 
@@ -259,9 +283,28 @@ extern struct pm_env_t pm_env;
 
 int32_t pm_impl_init(void);
 
-int32_t pm_internal_register(int32_t type, int32_t id, pm_handler_ops_t *ops);
+int32_t pm_internal_register(int32_t type, int32_t id, pm_handler_ops_t *ops, pm_sleep_func_t on_sleep);
 
 int32_t pm_internal_unregister(int32_t type, int32_t id);
+
+int32_t pm_config_snapshot(pm_config_t *config, uint32_t *generation);
+
+int32_t pm_config_publish(const pm_config_t *config, uint32_t *generation);
+
+void pm_mode_change_lock(void);
+
+void pm_mode_change_unlock(void);
+
+void pm_mode_changed_notify(pm_mode_t old_mode, pm_mode_t new_mode, uint32_t generation);
+
+int32_t pm_apply_config_primary(const pm_config_t *config);
+
+#if PM_CORE_PRIMARY && defined(CONFIG_PM_CALENDAR)
+void pm_rtc_reset(void);
+int32_t pm_rtc_session_init(void);
+int32_t pm_rtc_session_deinit(void);
+int32_t pm_rtc_arm_wakeup(uint32_t delay_s);
+#endif
 
 int32_t pm_device_register(int32_t dev_id, pm_handler_ops_t *ops);
 
@@ -276,4 +319,7 @@ void pm_save_boot_gpio(void);
 
 void pm_restore_boot_gpio(void);
 #endif
+
+uint32_t pm_impl_wakeup_source(void);
+
 #endif  /* _PM_IMPL_H_ */

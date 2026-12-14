@@ -5,6 +5,9 @@
 
 int32_t flash_if_init(FLASH_DEV *dev, unsigned char ud0, unsigned char ud1);
 int32_t flash_if_read_jedec_id(uint32_t *jedec_id);
+/* Read from the SFDP space (RDSFDP 0x5A). Vendors keep per-die data there:
+ * Eon parts hold their 96-bit Unique ID at 0x0001E0. See flash_read_sfdp(). */
+int32_t flash_if_read_sfdp(uint32_t addr, void *data, size_t len);
 
 int32_t flash_if_read(int32_t offset, void *data, size_t len);
 

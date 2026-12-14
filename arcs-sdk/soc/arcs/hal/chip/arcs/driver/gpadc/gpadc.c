@@ -334,7 +334,7 @@ uint32_t HAL_GPADC_Stop(void* res)
  * It also handles trigger conditions if GPT or KS triggers are enabled.
  *
  * @param[in] res Pointer to the GPADC resource structure.
- * @param[in] Timeout Timeout value (not used in this implementation).
+ * @param[in] Timeout Timeout in microseconds; zero preserves unlimited polling.
  *
  * @return Returns CSK_DRIVER_OK if the operation is successful.
  */
@@ -346,7 +346,13 @@ uint32_t HAL_GPADC_PollForConversion(void* res, uint32_t Timeout)
 
     // If DMA channel is not enabled, wait for ADC conversion to complete
     if(pGpadc->reg->REG_ADC_CH_SEL.bit.DMA_CH_EN == 0){
-        while(pGpadc->reg->REG_ADC_IRSR0.bit.ADC_COMPLETE_IRSR == 0); // Wait until ADC_COMPLETE_IRSR flag is set
+        uint64_t start = Timeout != 0U ? SysTimer_GetLoadValue() : 0U;
+        uint64_t ticks = ((uint64_t)CRM_GetMtimeFreq() * Timeout + 999999U) / 1000000U;
+        while(pGpadc->reg->REG_ADC_IRSR0.bit.ADC_COMPLETE_IRSR == 0) {
+            if (Timeout != 0U && SysTimer_GetLoadValue() - start >= ticks) {
+                return CSK_DRIVER_ERROR_TIMEOUT;
+            }
+        }
         pGpadc->reg->REG_ADC_IRSR0.bit.ADC_COMPLETE_IRSR = 1; // Clear the ADC_COMPLETE_IRSR flag
     }
     // If GPT or KS triggers are enabled, set the HARD_TRIG bit

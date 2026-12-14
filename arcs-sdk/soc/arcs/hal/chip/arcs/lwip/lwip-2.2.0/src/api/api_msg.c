@@ -981,10 +981,12 @@ lwip_netconn_do_close_internal(struct netconn *conn  WRITE_DELAYED_PARAM)
 #if LWIP_SO_LINGER
     /* check linger possibilities before calling tcp_close */
     err = ERR_OK;
-    /* linger enabled/required at all? (i.e. is there untransmitted data left?) */
-    if ((conn->linger >= 0) && (conn->pcb.tcp->unsent || conn->pcb.tcp->unacked)) {
+    /* Zero linger requests abortive close even for a receive-only connection.
+     * Positive linger only needs to wait when transmit data is outstanding. */
+    if ((conn->linger == 0) ||
+        ((conn->linger > 0) && (conn->pcb.tcp->unsent || conn->pcb.tcp->unacked))) {
       if ((conn->linger == 0)) {
-        /* data left but linger prevents waiting */
+        /* Do not leave an explicitly aborted connection in TIME_WAIT. */
         tcp_abort(tpcb);
         tpcb = NULL;
       } else if (conn->linger > 0) {

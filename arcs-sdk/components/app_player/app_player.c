@@ -1548,6 +1548,67 @@ int app_player_set_readstream_buf_size(app_player_t *player, uint32_t size)
     return APP_PLAYER_OK;
 }
 
+int app_player_set_http_read_retry_count(app_player_t *player, uint32_t count)
+{
+    if (!player || count == 0U) {
+        LISA_LOGE(TAG, "Set http read retry count failed: invalid param");
+        return APP_PLAYER_ERR_INVALID_PARAM;
+    }
+
+    PlayerErr ret = lisa_player_set_http_read_retry_count(player->hld, count);
+    if (ret != PLAYER_OK) {
+        LISA_LOGE(TAG, "Set http read retry count failed: %d", ret);
+        if (ret == PLAYER_INVALID_STATE) {
+            return APP_PLAYER_ERR_INVALID_STATE;
+        }
+        return APP_PLAYER_ERR_INVALID_PARAM;
+    }
+
+    LISA_LOGI(TAG, "Set http read retry count: %s, count=%u", player->name, (unsigned)count);
+    return APP_PLAYER_OK;
+}
+
+int app_player_set_http_prefetch(app_player_t *player, bool enabled)
+{
+    if (!player) {
+        LISA_LOGE(TAG, "Set http prefetch failed: invalid param");
+        return APP_PLAYER_ERR_INVALID_PARAM;
+    }
+
+    PlayerErr ret = lisa_player_set_http_prefetch(player->hld, enabled);
+    if (ret != PLAYER_OK) {
+        LISA_LOGE(TAG, "Set http prefetch failed: %d", ret);
+        if (ret == PLAYER_INVALID_STATE) {
+            return APP_PLAYER_ERR_INVALID_STATE;
+        }
+        return APP_PLAYER_ERR_INVALID_PARAM;
+    }
+
+    LISA_LOGI(TAG, "Set http prefetch: %s, enabled=%d", player->name, enabled ? 1 : 0);
+    return APP_PLAYER_OK;
+}
+
+int app_player_set_http_prefetch_start_size(app_player_t *player, uint32_t start_size)
+{
+    if (!player) {
+        LISA_LOGE(TAG, "Set http prefetch start size failed: invalid param");
+        return APP_PLAYER_ERR_INVALID_PARAM;
+    }
+
+    PlayerErr ret = lisa_player_set_http_prefetch_start_size(player->hld, start_size);
+    if (ret != PLAYER_OK) {
+        LISA_LOGE(TAG, "Set http prefetch start size failed: %d", ret);
+        if (ret == PLAYER_INVALID_STATE) {
+            return APP_PLAYER_ERR_INVALID_STATE;
+        }
+        return APP_PLAYER_ERR_INVALID_PARAM;
+    }
+
+    LISA_LOGI(TAG, "Set http prefetch start size: %s, start_size=%u",
+              player->name, (unsigned)start_size);
+    return APP_PLAYER_OK;
+}
+
 /**
  * @brief   跳转到指定位置
  * @param   player 播放器实例

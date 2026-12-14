@@ -30,7 +30,7 @@
 #include "sim_pbuf.h"
 #include "wlif.h"
 #include "ipc.h"
-#include "ipc_slave_wifi.h"
+#include "ipc_wifi_mac.h"
 #include "ipc_utils.h"
 #include "log_print.h"
 
@@ -69,7 +69,7 @@ void net_tx_release_mac_buf(void *tx_buf, bool acknowledged)
     int ret;
 
     head = (struct net_tx_buf_head *)tx_buf;
-    if (head->is_master_core)
+    if (head->is_lwip_core)
     {
         net_tx_cfm((uint32_t)tx_buf, acknowledged, NULL);
     }
@@ -276,7 +276,7 @@ int net_ipc_event(net_if_t *net_if, int32_t event_type)
         event.hdr.id  = IPC_IND_NETIF;
         event.hdr.len = sizeof(struct cfg_ind_netif) - sizeof(struct ipc_msg_hdr);
         event.evt = event_type;
-        ret = ipc_slave_msg_push(IPC_CHAN_MASTER_MSG, IPC_EP_IND, sizeof(struct cfg_ind_netif), &event);
+        ret = ipc_link_msg_push(IPC_CHAN_MSG, IPC_EP_IND, sizeof(struct cfg_ind_netif), &event);
     }
 
     return ret;
@@ -460,16 +460,23 @@ int net_if_input(net_buf_rx_t *buf, net_if_t *net_if, void *addr, uint16_t len, 
     struct ipc_rxbuf_hdr *hdr;
     struct ipc_wifi_rxdesc entry;
     int ret = 0;
-
+#if CONFIG_PM
+    uint8_t flags = buf->pbuf.flags;
+#endif
     sim_pbuf_alloced_custom(PBUF_RAW, len, PBUF_REF, buf, addr, len);
     buf->custom_free_function = NULL;
 
     hdr = (struct ipc_rxbuf_hdr*)((uint8_t*)(((struct wlif_rx_buf_tag*)buf)->payload) - sizeof(struct ipc_rxbuf_hdr));
     hdr->len	  = len;
     hdr->fvif_idx = net_if_to_idx(net_if);
+#if CONFIG_PM
+    if (flags & PBUF_FLAG_WIFI_WAKEUP)
+        buf->pbuf.flags |= PBUF_FLAG_WIFI_WAKEUP;
+#endif
     ASSERT_ERR(hdr->fvif_idx >= 0);
+
     entry.data = (void*)buf;
-    if ((ret = ipc_slave_wifi_rxdesc_push((void*)(&entry), sizeof(struct ipc_wifi_rxdesc))))
+    if ((ret = ipc_wifi_mac_rxdesc_push((void*)(&entry), sizeof(struct ipc_wifi_rxdesc))))
         free_fn(buf);
 
     return ret;
@@ -512,7 +519,7 @@ int net_compat_check(size_t netif_size)
 
 int32_t net_ipc_rx_cfm(void *ccb, void *param)
 {
-#ifdef IPC_SLAVE_DATA_CHAN_IN_USER_MODE
+#ifdef IPC_WIFI_MAC_DATA_CHAN_IN_USER_MODE
     if (net_if_fun.rx_push_from_ipc)
         net_if_fun.rx_push_from_ipc(param);
 #else
@@ -526,7 +533,7 @@ int32_t net_ipc_rx_cfm(void *ccb, void *param)
 
 int32_t net_ipc_send(void *ccb, void *param)
 {
-#ifdef IPC_SLAVE_DATA_CHAN_IN_USER_MODE
+#ifdef IPC_WIFI_MAC_DATA_CHAN_IN_USER_MODE
     if (net_if_fun.tx_start_from_ipc)
         net_if_fun.tx_start_from_ipc(param);
 #else
@@ -544,7 +551,7 @@ void net_tx_cfm(uint32_t frame_id, bool acknowledged, void *arg)
 
     entry.data   = (void*)frame_id;
     entry.status = (uint32_t)acknowledged;
-    ipc_slave_wifi_txcfm_push((void*)&entry, sizeof(struct ipc_wifi_txcfm));
+    ipc_wifi_mac_txcfm_push((void*)&entry, sizeof(struct ipc_wifi_txcfm));
 }
 
 net_if_t *netif_alloc(void)
@@ -589,7 +596,7 @@ void net_wifi_init_done(void)
     for (i = 0; i < NET_SIMSOC_TX_BUF_CNT; i++)
     {
         head = (struct net_tx_buf_head *)&net_simsoc_tx_buf_mem[i];
-        head->is_master_core = 0;
+        head->is_lwip_core = 0;
         ret = rtos_queue_write(net_simsoc_tx_queue_buf, &head, 0, 0);
         ASSERT_ERR(ret == 0);
     }

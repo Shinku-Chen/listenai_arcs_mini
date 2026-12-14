@@ -110,6 +110,39 @@ volatile uint8_t GPDMA_ALLCHN_FLAG = 0;
 
 static void GPDMA_IRQ_Handler(void);
 
+static void gpdma_clear_channel_interrupt(uint8_t channel)
+{
+#if GPDMAC_ARCS_D0
+    IP_GPDMA->REG_DMA_INT_CLR.bit.CFG_BLOCK_FINISH_CLR = 1U << channel;
+    IP_GPDMA->REG_DMA_INT_CLR.bit.CFG_HALF_BLOCK_FINISH_CLR = 1U << channel;
+#else
+    IP_GPDMA->REG_DMA_BLOCK_FINISH_CLR.bit.CFG_BLOCK_FINISH_CLR = 1U << channel;
+    IP_GPDMA->REG_DMA_BLOCK_FINISH_CLR.bit.CFG_HALF_BLOCK_FINISH_CLR = 1U << channel;
+#endif
+}
+
+static void gpdma_clear_channel(uint8_t channel)
+{
+    IP_GPDMA->REG_DMA_CH_CLR.bit.CFG_CH_CLR = 1U << channel;
+}
+
+static uint32_t gpdma_channel_lock(void)
+{
+    uint32_t irq_enabled = GINT_enabled();
+
+    disable_GINT();
+    __RWMB();
+    return irq_enabled;
+}
+
+static void gpdma_channel_unlock(uint32_t irq_enabled)
+{
+    __RWMB();
+    if (irq_enabled != 0U) {
+        enable_GINT();
+    }
+}
+
 int32_t
 GPDMA_Initialize(void){
 #if CONFIG_ARCS_GPDMA_DATA_ONLY
@@ -589,8 +622,15 @@ int32_t
 GPDMA_Start_Normal(csk_gpdma_ch_t ch, void* src, void* dst, uint32_t sample_len){
     uint8_t channel = ch;
 
+    if (channel >= CSK_GPDMA_MAX_CHANNEL_NUM) {
+        return CSK_DRIVER_ERROR_PARAMETER;
+    }
+
+    uint32_t irq_state = gpdma_channel_lock();
+
     // Only in configure status can start normal transmits
     if (!(gpdma_ch_info[channel].status == gpdma_status_config)){
+        gpdma_channel_unlock(irq_state);
         return CSK_GPDMA_STATUS_ERROR;
     }
 
@@ -602,6 +642,7 @@ GPDMA_Start_Normal(csk_gpdma_ch_t ch, void* src, void* dst, uint32_t sample_len)
     // source mode and destination mode must both be normal mode
 //    if ((*ch_ctrl & (0x3 << GPDMA_CH_CTRL_SRC_PIPO_MODE_OFFSET)) != 0x0){
     if ((ctrl_val & (0x3 << GPDMA_CH_CTRL_SRC_PIPO_MODE_OFFSET)) != 0x0){
+        gpdma_channel_unlock(irq_state);
         return CSK_GPDMA_MODE_ERROR;
     }
 
@@ -673,6 +714,8 @@ GPDMA_Start_Normal(csk_gpdma_ch_t ch, void* src, void* dst, uint32_t sample_len)
     ctrl_val |= GPDMA_CH_CTRL_START_BIT | GPDMA_CH_CTRL_CH_EN_BIT;
     SET_DMA_CH_CTRL(channel, ctrl_val);
 
+    gpdma_channel_unlock(irq_state);
+
     return CSK_DRIVER_OK;
 }
 
@@ -685,18 +728,27 @@ GPDMA_Start_PiPo(csk_gpdma_ch_t ch, void* src0, void* src1, void* dst0, void* ds
 {
     uint8_t channel = ch;
 
+    if (channel >= CSK_GPDMA_MAX_CHANNEL_NUM) {
+        return CSK_DRIVER_ERROR_PARAMETER;
+    }
+
+    uint32_t irq_state = gpdma_channel_lock();
+
     // Only in configure status can start pipo transmits
     if (gpdma_ch_info[channel].status != gpdma_status_config){
+        gpdma_channel_unlock(irq_state);
         return CSK_GPDMA_STATUS_ERROR;
     }
 
     // source0 and destination0 buffer must not be NULL pointer
     if (src0 == NULL || dst0 == NULL){
+        gpdma_channel_unlock(irq_state);
         return CSK_DRIVER_ERROR_PARAMETER;
     }
 
     // source1 and destination1 buffer must be one of the PIPO mode
     if (src1 == NULL && dst1 == NULL){
+        gpdma_channel_unlock(irq_state);
         return CSK_DRIVER_ERROR_PARAMETER;
     }
 
@@ -705,6 +757,7 @@ GPDMA_Start_PiPo(csk_gpdma_ch_t ch, void* src0, void* src1, void* dst0, void* ds
 #else
     if (sample_len > GPDMA_CH_MAX_BLOCK_LENGTH){
 #endif
+        gpdma_channel_unlock(irq_state);
         return CSK_DRIVER_ERROR_PARAMETER;
     }
 
@@ -809,6 +862,8 @@ GPDMA_Start_PiPo(csk_gpdma_ch_t ch, void* src0, void* src1, void* dst0, void* ds
     ctrl_val |= GPDMA_CH_CTRL_START_BIT | GPDMA_CH_CTRL_CH_EN_BIT | GPDMA_CH_CTRL_SRC_PIPO_MODE_BIT |
                 GPDMA_CH_CTRL_DST_PIPO_MODE_BIT | GPDMA_CH_CTRL_AUTO_TFR_BIT;
     SET_DMA_CH_CTRL(channel, ctrl_val);
+
+    gpdma_channel_unlock(irq_state);
 
     return CSK_DRIVER_OK;
 }
@@ -958,6 +1013,10 @@ int32_t
 GPDMA_Stop(csk_gpdma_ch_t ch){
     uint8_t channel = ch;
 
+    if (channel >= CSK_GPDMA_MAX_CHANNEL_NUM) {
+        return CSK_DRIVER_ERROR_PARAMETER;
+    }
+
 /*
     if (gpdma_ch_info[channel].status != gpdma_status_busy){
         return CSK_GPDMA_STATUS_ERROR;
@@ -978,21 +1037,25 @@ GPDMA_Stop(csk_gpdma_ch_t ch){
     *channel_control |= GPDMA_CH_CTRL_BLOCK_MASK_BIT;
 */
 
+    uint32_t irq_state = gpdma_channel_lock();
     uint32_t ctrl_val = GET_DMA_CH_CTRL(channel);
 
     // Stop immediately & Mask block interrupt
     ctrl_val |= GPDMA_CH_CTRL_IMMEDIATE_STOP_BIT | GPDMA_CH_CTRL_STOP_BIT | GPDMA_CH_CTRL_BLOCK_MASK_BIT;
     SET_DMA_CH_CTRL(channel, ctrl_val);
 
-    // Clear interrupt
-#if GPDMAC_ARCS_D0
-    IP_GPDMA->REG_DMA_INT_CLR.bit.CFG_BLOCK_FINISH_CLR = 0x1 << channel;
-    IP_GPDMA->REG_DMA_CH_CLR.bit.CFG_CH_CLR = 0x1 << channel;
-#else
-    IP_GPDMA->REG_DMA_BLOCK_FINISH_CLR.bit.CFG_BLOCK_FINISH_CLR = 0x1 << channel;
-#endif
+    /* Quiesce the interrupt source and channel before it can be configured
+     * again with a different callback workspace. */
+    gpdma_clear_channel_interrupt(channel);
+    gpdma_clear_channel(channel);
+    __RWMB();
 
+    /* Publish the configurable state only after the hardware is quiescent.
+     * A concurrent Start must continue to see the channel as busy while the
+     * stop sequence is still in flight. */
     gpdma_ch_info[channel].status = gpdma_status_config;
+
+    gpdma_channel_unlock(irq_state);
 
     return CSK_DRIVER_OK;
 }
@@ -1246,13 +1309,15 @@ GPDMA_IRQ_Handler(void){
         // Corresponding interrupt trigger
         if (int_status & 0x1){
 
+            /* Always acknowledge the snapshotted source.  Otherwise an event
+             * observed while stopped can survive until the channel is reused. */
+            gpdma_clear_channel_interrupt(channel);
+
             if (gpdma_ch_info[channel].status != gpdma_status_busy) {
                 int_status = int_status >> 1;
                 channel++;
                 continue;
             }
-            IP_GPDMA->REG_DMA_INT_CLR.bit.CFG_BLOCK_FINISH_CLR = (1 << channel);
-
             channel_control = (uint32_t*)&IP_GPDMA->REG_DMA_CH0_CTRL.all + channel;
 
             channel_length = (uint32_t*)&IP_GPDMA->REG_DMA_BLOCK_LEN_CH0.all + channel;

@@ -237,6 +237,7 @@ typedef struct bt_a2dp_cb
 /*
  * GLOBAL VARIABLE DEFINITIONS
  ****************************************************************************************
+ */
 /**
  * a2dp enable
  *
@@ -290,6 +291,15 @@ void app_a2dp_send_media_to_peer(uint8_t conidx, uint8_t frame_num, uint16_t len
 void app_a2dp_connect(uint8_t conidx, uint8_t role);
 
 /**
+ * a2dp disconnect
+ *
+ * @param conidx
+ *
+ * @return None.
+ */
+void app_a2dp_disconnect(uint8_t conidx);
+
+/**
  * a2dp start
  *
  * @param conidx
@@ -297,6 +307,42 @@ void app_a2dp_connect(uint8_t conidx, uint8_t role);
  * @return None.
  */
 void app_a2dp_start(uint8_t conidx);
+
+/**
+ * a2dp suspend
+ *
+ * @param conidx
+ *
+ * @return None.
+ */
+void app_a2dp_suspend(uint8_t conidx);
+
+/**
+ * a2dp abort
+ *
+ * @param conidx
+ *
+ * @return None.
+ */
+void app_a2dp_abort(uint8_t conidx);
+
+/**
+ * a2dp close
+ *
+ * @param conidx
+ *
+ * @return None.
+ */
+void app_a2dp_close(uint8_t conidx);
+
+/**
+ * Query local A2DP media capabilities.
+ *
+ * @param role A2DP role.
+ *
+ * @return None. The result is delivered by the registered application path.
+ */
+void app_a2dp_get_media_caps(uint8_t role);
 
 /**
  * a2dp set media caps
@@ -307,6 +353,12 @@ void app_a2dp_start(uint8_t conidx);
  * @return None.
  */
 void app_a2dp_set_media_caps(uint8_t role, bt_a2dp_meida_caps_cfg_t *caps_cfg);
+
+/** BT-task-only diagnostic ACL RX hold, including signaling on that ACL.
+ * Release preserves automatic buffer-limit protection.
+ * Returns 0 for an invalid/disconnected Classic ACL. Disconnect resets it.
+ */
+uint8_t avdtp_rx_hold_set(uint8_t conidx, uint8_t hold);
 
 #endif
 

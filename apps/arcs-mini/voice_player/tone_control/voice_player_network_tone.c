@@ -51,7 +51,8 @@
 
 /* 延迟窗口用于过滤网络抖动，限频窗口用于过滤重复消息。 */
 #define CLOUD_SUCCESS_TONE_DELAY_MS 2000U
-#define NETWORK_UNSTABLE_TONE_GRACE_MS 800U
+#define NETWORK_UNSTABLE_TONE_GRACE_MS 3000U
+#define NETCFG_SUCCESS_SETTLE_MS 10000U
 #define NETWORK_SUCCESS_TONE_MIN_INTERVAL_MS 3000U
 #define BIND_TONE_MIN_INTERVAL_MS 3000U
 #define STARTUP_NETCFG_TONE_DELAY_MS 2000U
@@ -84,6 +85,9 @@ typedef struct {
     cloud_recovery_state_t recovery;
     /* BLE 配网已有独立成功提示时，抑制紧随其后的云连接成功提示。 */
     bool suppress_next_success;
+    /* BLE 配网刚完成后的首次连云过渡期，抑制单次探测抖动触发“网络不稳定”。 */
+    bool netcfg_settling;
+    TickType_t netcfg_settle_start_tick;
     /* 以下时间戳分别限制网络成功提示和绑定提示的重复播报。 */
     TickType_t last_network_success_tick;
     TickType_t last_bind_tick;
@@ -152,6 +156,21 @@ static void network_tone_cancel_startup_netcfg_locked(void)
     network_tone_stop_timer_locked(s_network_tone.startup_netcfg_tone_timer,
                                    "startup netcfg tone");
     s_network_tone.startup_netcfg_tone_pending = false;
+}
+
+static bool network_tone_in_netcfg_settle_locked(void)
+{
+    if (!s_network_tone.netcfg_settling) {
+        return false;
+    }
+
+    if ((xTaskGetTickCount() - s_network_tone.netcfg_settle_start_tick) >=
+        pdMS_TO_TICKS(NETCFG_SUCCESS_SETTLE_MS)) {
+        s_network_tone.netcfg_settling = false;
+        return false;
+    }
+
+    return true;
 }
 
 static void network_tone_cancel_unstable_grace_locked(void)
@@ -443,6 +462,9 @@ static void network_tone_unstable_grace_timer_cb(TimerHandle_t timer)
         (status_ok && status.switching) ||
         !sys_wifi_has_ap()) {
         network_tone_reset_locked();
+    } else if (network_tone_in_netcfg_settle_locked()) {
+        s_network_tone.outage = NETWORK_OUTAGE_CLEAR;
+        LOGI("skip network unstable tone during post-netcfg settle");
     } else if (network_status_is_unstable(&status, status_ok)) {
         s_network_tone.outage = NETWORK_OUTAGE_ANNOUNCED;
         should_play = true;
@@ -468,6 +490,13 @@ static void network_tone_start_unstable_grace(const sys_network_status_t *status
     }
 
     if (!network_tone_lock()) {
+        return;
+    }
+
+    if (network_tone_in_netcfg_settle_locked()) {
+        network_tone_cancel_unstable_grace_locked();
+        network_tone_unlock();
+        LOGI("skip network unstable grace during post-netcfg settle");
         return;
     }
 
@@ -622,6 +651,8 @@ static void network_tone_on_cloud_message(void *unused, uint32_t msg_id,
             return;
         }
         network_tone_cancel_startup_netcfg_locked();
+        network_tone_cancel_unstable_grace_locked();
+        s_network_tone.netcfg_settling = false;
         suppress = s_network_tone.suppress_next_success;
         s_network_tone.suppress_next_success = false;
         network_tone_unlock();
@@ -695,6 +726,7 @@ static void network_tone_on_link_message(void *unused, uint32_t msg_id,
         }
         network_tone_cancel_startup_netcfg_locked();
         network_tone_cancel_unstable_grace_locked();
+        s_network_tone.netcfg_settling = false;
         /* 只有已经提示过异常，恢复时才补充成功提示，避免无故播报。 */
         if (s_network_tone.outage == NETWORK_OUTAGE_ANNOUNCED) {
             s_network_tone.outage = NETWORK_OUTAGE_CLEAR;
@@ -716,6 +748,10 @@ static void network_tone_on_link_message(void *unused, uint32_t msg_id,
         /* 物理链路明确断开，不再等待“不稳定”宽限期。 */
         network_tone_cancel_success_delay();
         network_tone_cancel_unstable_grace();
+        if (network_tone_lock()) {
+            s_network_tone.netcfg_settling = false;
+            network_tone_unlock();
+        }
         if (network_tone_skip_disconnect(&status, status_ok)) {
             return;
         }
@@ -759,6 +795,7 @@ static void network_tone_on_ble_message(void *unused, uint32_t msg_id,
         network_tone_cancel_startup_netcfg_locked();
         /* 配网后的下一次云连接由 BLE 流程负责反馈，避免两次成功提示。 */
         s_network_tone.suppress_next_success =
+            s_network_tone.suppress_next_success ||
             voice_cloud_get_state() == VOICE_CLOUD_STATE_CONNECT_FAILED;
         network_tone_unlock();
         break;
@@ -766,6 +803,11 @@ static void network_tone_on_ble_message(void *unused, uint32_t msg_id,
     case VOICE_MSG_BLE_CONNECT_DONE:
         if (network_tone_lock()) {
             network_tone_cancel_startup_netcfg_locked();
+            network_tone_clear_outage_locked();
+            network_tone_cancel_success_delay_locked();
+            s_network_tone.netcfg_settling = true;
+            s_network_tone.netcfg_settle_start_tick = xTaskGetTickCount();
+            s_network_tone.suppress_next_success = true;
             network_tone_unlock();
         }
         network_tone_play(NETCFG_SUCCESS_TONE_ID);

@@ -45,6 +45,7 @@ void hfp_aud_start_ind(uint8_t conidx, uint16_t codec, uint16_t status);
 void hfp_aud_stop_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason);
 void bt_stack_bt_actv_ind(uint8_t actv, uint8_t type, uint8_t actv_id, uint8_t resquester, int16_t status);
 void bt_stack_sniff_change_ind(uint8_t conidx, uint8_t status, uint8_t mode, uint16_t interval);
+void bt_stack_classic_gap_event_cmp(enum bt_gapc_operation operation, uint16_t status);
 
 /// @} BT STACK
 #endif // BT_CLASSIC_IF_H_

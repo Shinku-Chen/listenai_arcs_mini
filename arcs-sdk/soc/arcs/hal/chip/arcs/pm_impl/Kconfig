@@ -2,6 +2,7 @@ config ARCS_HAL_PM
     bool "Power Management implementation"
     default n
     select ARCS_HAL_IC_LOCK
+    select ARCS_HAL_VRTC
     help
         Power Management implementation
 
@@ -38,5 +39,14 @@ config ARCS_HAL_PM_DEBUG
     default n
     help
         Enable PM debug logging and GPIO tracing.
+
+config ARCS_HAL_PM_CALENDAR
+    bool "PM RTC calendar wakeup support"
+    default n
+    depends on !LISA_RTC
+    help
+        Enable relative RTC calendar wakeups while the automatic light-sleep
+        policy is active. The HAL PM wakeup path and the LISA RTC driver are
+        mutually exclusive because both own the same Calendar instance.
 
 endif # ARCS_HAL_PM

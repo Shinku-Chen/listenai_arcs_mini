@@ -16,6 +16,7 @@
 #include "ls_wifi_type.h"
 #include "wifi_api.h"
 #include "rf_cali.h"
+#include "nv_config.h"
 #include "ipc.h"
 #include "mrpc.h"
 #include "mrpc_wifi_api_msg.h"
@@ -793,6 +794,18 @@ static void mrpc_wifi_calc_pmk(void *msg, struct mrpc_resp_msg *resp_msg, uint32
     resp_msg->status = wifi_calc_pmk(req->ssid, req->ssid_len, req->passphrase, req->passphrase_len, resp->pmk);
 }
 
+static void mrpc_nv_selfcali_nv_addr_get(void *msg, struct mrpc_resp_msg *resp_msg, uint32_t resp_buf_len)
+{
+    mrpc_nv_selfcali_nv_addr_get_req_t *req;
+    mrpc_nv_selfcali_nv_addr_get_resp_t *resp;
+
+    req = (mrpc_nv_selfcali_nv_addr_get_req_t*)msg;
+    resp = (mrpc_nv_selfcali_nv_addr_get_resp_t*)resp_msg;
+    memset(resp, 0, sizeof(mrpc_nv_selfcali_nv_addr_get_resp_t));
+    resp_msg->len = sizeof(mrpc_nv_selfcali_nv_addr_get_resp_t);
+    resp_msg->status = nv_selfcali_nv_addr_get(&resp->addr);
+}
+
 
 mrpc_msg_handler_t mrpc_msg_wifi_handlers[MRPC_MSG_ID_WIFI_MAX - MRPC_MSG_ID_WIFI_START] =
 {
@@ -860,5 +873,6 @@ mrpc_msg_handler_t mrpc_msg_wifi_handlers[MRPC_MSG_ID_WIFI_MAX - MRPC_MSG_ID_WIF
     mrpc_wifi_get_pmk,  /*MRPC_MSG_ID_WIFI_GET_PMK*/
     mrpc_wifi_set_pmk,  /*MRPC_MSG_ID_WIFI_SET_PMK*/
     mrpc_wifi_calc_pmk,  /*MRPC_MSG_ID_WIFI_CALC_PMK*/
+    mrpc_nv_selfcali_nv_addr_get,  /*MRPC_MSG_ID_NV_SELFCALI_NV_ADDR_GET*/
     NULL
 };

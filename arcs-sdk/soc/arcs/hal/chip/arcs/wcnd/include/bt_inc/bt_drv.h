@@ -215,6 +215,10 @@ void modem_cfg_phy_prog_cbk(uint8_t mode, uint8_t tx_rate, uint8_t rx_rate, uint
 
 void extra_cfg(void);
 
+void txrx_int_disable(void);
+
+void txrx_int_clear(void);
+
 void debug_diag_config(void);
 
 

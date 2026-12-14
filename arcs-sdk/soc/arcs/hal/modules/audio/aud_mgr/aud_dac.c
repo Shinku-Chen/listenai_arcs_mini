@@ -47,6 +47,11 @@
 #define OUT_RENEW_BLK_CNT   1
 
 #define DEBUG_DAC_SIN       0
+#define AUD_DAC_AVRCP_VOLUME_MAX       0x7F
+#define AUD_DAC_VOLUME_DEFAULT         0x40
+#define AUD_DAC_GAIN_A_DB              (-18)
+#define AUD_DAC_GAIN_D_MIN_DB          (-48)
+#define AUD_DAC_GAIN_D_MAX_DB          0
 
 /*
  * TYPE DEFINITIONS
@@ -70,6 +75,8 @@ extern void btos_free(void *ptr);
  */
 aud_dac_out_env_t dac_env;
 PIPO_OUT_BLOCK dac_buf_env[OUT_BLK_CNT] = { 0 };
+static uint8_t aud_dac_volume = AUD_DAC_VOLUME_DEFAULT;
+static uint8_t aud_dac_muted;
 
 #ifdef DEBUG_DAC_SIN
 uint32_t sin_wav_cnt = 0;
@@ -82,6 +89,71 @@ uint16_t sin_wav[10] = {
  * LOCAL FUNCTIONS
  ****************************************************************************************
  */
+static int8_t aud_dac_volume_to_dgain_db(uint8_t volume)
+{
+    int16_t db_range;
+    int16_t gain_db;
+
+    if(volume > AUD_DAC_AVRCP_VOLUME_MAX)
+    {
+        volume = AUD_DAC_AVRCP_VOLUME_MAX;
+    }
+
+    db_range = AUD_DAC_GAIN_D_MAX_DB - AUD_DAC_GAIN_D_MIN_DB;
+    gain_db = AUD_DAC_GAIN_D_MIN_DB +
+              (((uint16_t)volume * db_range + (AUD_DAC_AVRCP_VOLUME_MAX / 2)) /
+               AUD_DAC_AVRCP_VOLUME_MAX);
+
+    return (int8_t)gain_db;
+}
+
+static uint8_t aud_dac_apply_volume(void *dac_grp, uint8_t volume)
+{
+    int32_t ret;
+    int8_t gain_d_db;
+    uint32_t gain_a;
+    uint32_t gain_d;
+
+    if(dac_grp == NULL)
+    {
+        return 1;
+    }
+
+    if(volume > AUD_DAC_AVRCP_VOLUME_MAX)
+    {
+        volume = AUD_DAC_AVRCP_VOLUME_MAX;
+    }
+
+    if(volume == 0)
+    {
+        if(aud_dac_muted)
+        {
+            return 0;
+        }
+        ret = DAC_SetMute(dac_grp, DAC_BMP, DAC_BMP);
+        if(ret == CSK_DRIVER_OK)
+        {
+            aud_dac_muted = 1;
+        }
+        return (ret == CSK_DRIVER_OK) ? 0 : 1;
+    }
+
+    gain_d_db = aud_dac_volume_to_dgain_db(volume);
+    gain_a = DAC_GAIN_A_VAL(AUD_DAC_GAIN_A_DB);
+    gain_d = DAC_GAIN_D_VAL(gain_d_db);
+    ret = DAC_SetVolume(dac_grp, gain_a, gain_d,
+                        DAC_VOL_FLAG_A_LEFT | DAC_VOL_FLAG_D_LEFT);
+    if((ret == CSK_DRIVER_OK) && aud_dac_muted)
+    {
+        ret = DAC_SetMute(dac_grp, 0, DAC_BMP);
+        if(ret == CSK_DRIVER_OK)
+        {
+            aud_dac_muted = 0;
+        }
+    }
+
+    return (ret == CSK_DRIVER_OK) ? 0 : 1;
+}
 
 /*
  * GLOBAL FUNCTIONS
@@ -212,8 +284,8 @@ void * aud_init_dac_out(uint8_t dev_bmp, uint8_t use_16bits, uint32_t sampling_f
     if (dev_bmp & DAC_BMP_LEFT) {
 //        gain_a |= DAC_GAIN_A_VAL(-6); // -6 dB
 //        gain_d |= DAC_GAIN_D_VAL(-20); // -20 dB (-6dB works, but 0dB doesn't work?)
-        gain_a |= DAC_GAIN_A_VAL(-18); // -6 dB
-        gain_d |= DAC_GAIN_D_VAL(-24); // 6 dB
+        gain_a |= DAC_GAIN_A_VAL(AUD_DAC_GAIN_A_DB);
+        gain_d |= DAC_GAIN_D_VAL(aud_dac_volume_to_dgain_db(aud_dac_volume));
         vol_flag |= DAC_VOL_FLAG_A_LEFT | DAC_VOL_FLAG_D_LEFT;
     }
 
@@ -420,6 +492,10 @@ uint8_t dac_pi_po_play(aud_dac_out_cfg_t *dac_cfg)
     {
         sample_byte = dac_dual_to_mono(dac_cfg->play_len/2, dac_cfg->play_buf) * 2;
     }
+    else if(dac_cfg->ch == 1 && dac_cfg->out_bits == 16)
+    {
+        sample_byte = dac_cfg->play_len;
+    }
     else
     {
     	return CSK_DRIVER_ERROR;
@@ -522,6 +598,8 @@ uint8_t app_dac_out_init(aud_dac_out_cfg_t *dac_cfg)
     dac_env.pi_po_handle = 0;
     if (dac_env.dac_handle == NULL)
         return -1;
+    aud_dac_muted = 0;
+    app_dac_out_set_volume(aud_dac_volume);
     if(dac_cfg->ch == 2)
     {
         dac_env.sample_len = dac_cfg->play_len/4;
@@ -551,10 +629,30 @@ uint8_t app_dac_out_play(aud_dac_out_cfg_t *dac_cfg)
     return dac_pi_po_play(dac_cfg);
 }
 
+uint8_t app_dac_out_set_volume_db(int8_t digital_gain_db)
+{
+    if((dac_env.dac_handle == NULL) ||
+       (digital_gain_db < DAC_GAIN_D_MIN_DB) ||
+       (digital_gain_db > DAC_GAIN_D_MAX_DB))
+    {
+        return 0xff;
+    }
+
+    return DAC_SetVolume(dac_env.dac_handle, 0,
+                         DAC_GAIN_D_VAL(digital_gain_db),
+                         DAC_VOL_FLAG_D_LEFT);
+}
+
 uint8_t app_dac_out_stop(void)
 {
     CLOGI("app_dac_out_stop!");
-    uint8_t status = DAC_Uninitialize(dac_env.dac_handle);
+    uint8_t status = CSK_DRIVER_OK;
+
+    if(dac_env.dac_handle)
+    {
+        status = DAC_Uninitialize(dac_env.dac_handle);
+    }
+    dac_env.dac_handle = NULL;
     if(dac_env.buf_pi)
     {
         btos_free(dac_env.buf_pi);
@@ -569,7 +667,13 @@ uint8_t app_dac_out_stop(void)
     return status;
 }
 
-/// @} AUDIO
+uint8_t app_dac_out_set_volume(uint8_t volume)
+{
+    volume &= AUD_DAC_AVRCP_VOLUME_MAX;
+    aud_dac_volume = volume;
+    return aud_dac_apply_volume(dac_env.dac_handle, volume);
+}
 
+/// @} AUDIO
 
 

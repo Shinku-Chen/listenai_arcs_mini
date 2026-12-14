@@ -16,7 +16,7 @@
 #define CONFIG_LOG_BACKEND_IPC_PREFIX "[REMOTE] "
 #endif
 
-#if defined(CFG_AMP_IPC) && defined(CFG_IPC_PRINT_WRITER)
+#if defined(CFG_AMP_IPC) && defined(CFG_AMP_IPC_PRINT_WRITER)
 extern struct ipc_shared_env_tag ipc_shared_env;
 extern int32_t ipc_dbg_output(char *string, int32_t len);
 

@@ -127,7 +127,7 @@ int32_t AON_TIMER_PowerControl(void* res, CSK_POWER_STATE state){
 		register_ISR(aon_timer->irq_num, aon_timer->irq_handler, NULL);
 		enable_IRQ(aon_timer->irq_num);
 
-        aon_timer->flags = AON_TIMER_FLAG_POWERED;
+        aon_timer->flags |= AON_TIMER_FLAG_POWERED;
 
         break;
     default:

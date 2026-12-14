@@ -3,3 +3,16 @@ config ARCS_HAL_EVENT
     default n
     help
         Enable Event (Inter-Thread Communication) support
+
+config ARCS_HAL_EVENT_TASK_PRIORITY
+    int "ARCS HAL event task priority"
+    depends on ARCS_HAL_EVENT
+    range 0 31
+    default 9
+    help
+        FreeRTOS priority of the "event task" that dispatches HAL events.
+        The default 9 is the historical hard-coded value. A legacy
+        CFG_EVENT_TASK_PRIORITY definition, if present, still takes
+        precedence. Senders of synchronous events block until this task has
+        processed them, so a lower value adds that much latency to those
+        callers.

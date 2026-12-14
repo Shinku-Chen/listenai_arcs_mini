@@ -398,6 +398,28 @@ dns_tmr(void)
   dns_check_entries();
 }
 
+/**
+ * @ingroup dns
+ * 清空已解析完成的缓存条目（ARCS 本地补丁）。
+ *
+ * 默认出口网卡切换后，旧网络上的解析结果不一定适用于新网络，清空后后续
+ * 查询会经新网络的 DNS 服务器重新解析。这里只丢弃 DONE 条目，效果等同于
+ * TTL 到期；NEW/ASKING 条目保持不变，由 dns_tmr 按新的 DNS 服务器继续重试。
+ * 必须在 tcpip 线程中调用。
+ */
+void
+dns_cache_flush(void)
+{
+  u8_t i;
+
+  LWIP_ASSERT_CORE_LOCKED();
+  for (i = 0; i < DNS_TABLE_SIZE; i++) {
+    if (dns_table[i].state == DNS_STATE_DONE) {
+      dns_table[i].state = DNS_STATE_UNUSED;
+    }
+  }
+}
+
 #if DNS_LOCAL_HOSTLIST
 static void
 dns_init_local(void)

@@ -1,21 +1,79 @@
 
 #include <math.h>
 #include <stdio.h>
+
+#include "luna_basic_math.h"
+#include "luna_complex_math.h"
+
 #include "DpdEstLuna.h"
 //#include "TxSignalRe.h"
 //#include "TxSignalIm.h"
-#include "log_print.h"
+//#include "rf_log.h"
+
+#define SIGN(q, bit) (((q) >= (1 << (bit) >> 1)) ? ((q) - (1 << (bit))) : (q))
+
+#define SEL_LEN  4096
+#define SEL_SHIFT log2(SEL_LEN)
+#define EST_LEN  4000
+#define PREDMODEL 3
+/*dig_gain=74*/
+#define TXPOWER 16723984272
+#if PREDMODEL == 0
+#define PREDLEN 2
+#define MAX_ORDER 3
+#define MAX_MEMORY 1
+#elif PREDMODEL == 1
+#define PREDLEN 3
+#define MAX_ORDER 5
+#define MAX_MEMORY 1
+#elif PREDMODEL == 2
+#define PREDLEN 6
+#define MAX_ORDER 5
+#define MAX_MEMORY 2
+#else
+#define PREDLEN 9
+#define MAX_ORDER 5
+#define MAX_MEMORY 3
+#endif
+
+#define AUTO_MATRIX  PREDLEN*PREDLEN
+#define MAX_PARALEN  15
+#define ERROR_SHIFT 3
+#define CROSS_SHIFT 8
+
+#define PRINTDATA 0
+#ifndef abs
+#define abs(x)   ((x)>=0?(x):-(x))
+#endif
+
+#define LUNA_VECTOR_ADDR 0x200A0000
+#define LUNA_VECTOR_SIZE 0x10000
+#define LUNA_VECTOR_QUAD_SIZE 0x4000
+#define LUNA_TEMP32_ADDR 0x2009C010
+#define LUNA_TEMP64_ADDR 0x2009C018
+#define LUNA_AMPSIG_ADDR 0x2009C020
+
 const int8_t PREDSEL1[MAX_MEMORY][MAX_ORDER] = {
     {1, 0, 1, 0, 1},
     {1, 0, 1, 0, 1},
     {1, 0, 1, 0, 1}
 };
 
-extern int32_t *pApiTemp32;
-extern int64_t *pApiTemp64;
-extern int32_t *pAmpSig;
+int32_t *iTxSignalVecLunaRe = (int32_t *)(LUNA_VECTOR_ADDR);
+int32_t *iTxSignalVecLunaIm = (int32_t *)(LUNA_VECTOR_ADDR + LUNA_VECTOR_QUAD_SIZE);
+int32_t *iFbSignalVecLunaRe = (int32_t *)(LUNA_VECTOR_ADDR + LUNA_VECTOR_QUAD_SIZE*2);
+int32_t *iFbSignalVecLunaIm = (int32_t *)(LUNA_VECTOR_ADDR + LUNA_VECTOR_QUAD_SIZE*3);
+int32_t *pApiTemp32 =  (int32_t *)(LUNA_TEMP32_ADDR);
+int64_t *pApiTemp64 =  (int64_t *)(LUNA_TEMP64_ADDR);
+int32_t *pAmpSig = (int32_t *)(LUNA_AMPSIG_ADDR);
 
-#if 1 //dig_gain = 74
+const int32_t uLamda1[2] = { 1843, 1024 };
+const int32_t uDcLamda1[2] = { 1024, 512 };
+
+complexint32 cBufferData[MAX_ORDER][MAX_MEMORY] = { 0 };
+complexint32 cCrossMartixBuffer[MAX_ORDER][MAX_MEMORY] = { 0 };
+
+//dig_gain = 74
 const complexint32 cInitAutoMatrix1[((PREDLEN * PREDLEN - PREDLEN) >> 1) + PREDLEN] =
 {
     {       412,         0},
@@ -64,22 +122,95 @@ const complexint32 cInitAutoMatrix1[((PREDLEN * PREDLEN - PREDLEN) >> 1) + PREDL
     {    -25397,      -205},
     {     81531,         0}
 };
-#endif
 
-const int32_t uLamda1[2] = { 1843, 1024 };
-const int32_t uDcLamda1[2] = { 1024, 512 };
-
-void DcEstLuna(int32_t* in_re, int32_t* in_im, int32_t* dc_re, int32_t* dc_im)
+inline __attribute__((always_inline)) uint32_t CalculateAmp32(uint32_t aRe, uint32_t aIm, uint8_t iShift)//S(16,14)*2^14
 {
-    SumComplex32Luna(in_re, in_im, dc_re, dc_im, SEL_LEN, SEL_SHIFT);
-    return;
+    uint32_t iMinValue;
+    uint32_t iMaxValue;
+    uint32_t iAmpValue;
+    uint32_t aReAbs = abs((int32_t)aRe);
+    uint32_t aImAbs = abs((int32_t)aIm);
+    iMinValue = aReAbs > aImAbs ? aImAbs : aReAbs;
+    iMaxValue = aReAbs > aImAbs ? aReAbs : aImAbs;
+    if (iMaxValue > (iMinValue << 1))
+    {
+        iAmpValue = (iMaxValue << 3) + (iMinValue << 1);
+    }
+    else
+    {
+        iAmpValue = (iMaxValue << 3) - iMaxValue + (iMinValue << 2);
+    }
+    return iAmpValue >> iShift;
 }
 
+inline __attribute__((always_inline)) uint16_t CalculateAmp16(complexint16 cSignal, uint8_t iShift)
+{
+    return (uint16_t)CalculateAmp32((uint32_t)cSignal.re, (uint32_t)cSignal.im, iShift);
+}
+
+inline __attribute__((always_inline)) uint32_t CalculateAmp(complexint32 cSignal, uint8_t iShift)
+{
+    return CalculateAmp32((uint32_t)cSignal.re, (uint32_t)cSignal.im, iShift);
+}
+
+inline __attribute__((always_inline)) complexint32 ComplexAddInt32(complexint32* cPara0, complexint32* cPara1)
+{
+    complexint32 cTmp;
+    cTmp.re = cPara0->re + cPara1->re;
+    cTmp.im = cPara0->im + cPara1->im;
+    return cTmp;
+}
+
+inline __attribute__((always_inline)) complexint32 ComplexMulti(complexint32* cPara0, complexint32* cPara1, uint16_t iShift)
+{
+    complexint32 cTmp;
+    int64_t iRe = (int64_t)cPara0->re * cPara1->re - (int64_t)cPara0->im * cPara1->im;
+    int64_t iIm = (int64_t)cPara0->re * cPara1->im + (int64_t)cPara0->im * cPara1->re;
+    if (iShift != 0)
+    {
+        iRe = (iRe + ((int64_t)1 << (iShift - 1))) >> iShift;
+        iIm = (iIm + ((int64_t)1 << (iShift - 1))) >> iShift;
+    }
+    cTmp.re = (int32_t)iRe;
+    cTmp.im = (int32_t)iIm;
+    return cTmp;
+}
+
+inline __attribute__((always_inline)) complexint32 ComplexMultiReal(complexint32* cPara0, int32_t cPara1, uint16_t iShift)
+{
+    complexint32 cTmp;
+    int64_t iRe = (int64_t)cPara0->re * cPara1;
+    int64_t iIm = (int64_t)cPara0->im * cPara1;
+    if (iShift != 0)
+    {
+        iRe = (iRe + ((int64_t)1 << (iShift - 1))) >> iShift;
+        iIm = (iIm + ((int64_t)1 << (iShift - 1))) >> iShift;
+    }
+    cTmp.re = (int32_t)iRe;
+    cTmp.im = (int32_t)iIm;
+    return cTmp;
+}
+
+inline __attribute__((always_inline)) complexint32 ComplexConj(complexint32* cPara0,int8_t iShift)
+{
+    complexint32 cTmp;
+    if (iShift >= 0)
+    {
+        cTmp.re = (cPara0->re) >> iShift;
+        cTmp.im = (-1 * cPara0->im) >> iShift;
+    }
+    else
+    {
+        cTmp.re = (cPara0->re) << -iShift;
+        cTmp.im = (-1 * cPara0->im) << -iShift;
+    }
+    return cTmp;
+}
 
 void LunaVectorSumI32O32(int32_t* in, int32_t* sum_value, int16_t size, int16_t shift)
 {
     //extern int32_t *pApiTemp32;
-    LUNA_API_SIM(luna_vector_sum_i32o32)(in, pApiTemp32, size, shift);
+    luna_vector_sum_i32o32(in, pApiTemp32, size, shift);
     *sum_value = *pApiTemp32;
 }
 
@@ -90,10 +221,16 @@ void SumComplex32Luna(int32_t* in_re, int32_t* in_im, int32_t* sum_value_re, int
     return;
 }
 
+void DcEstLuna(int32_t* in_re, int32_t* in_im, int32_t* dc_re, int32_t* dc_im)
+{
+    SumComplex32Luna(in_re, in_im, dc_re, dc_im, SEL_LEN, SEL_SHIFT);
+    return;
+}
+
 void LunaDotProdI32O32(int32_t* in1, int32_t* in2, int32_t* dot_value, int16_t size, int16_t shift)
 {
     //extern int32_t *pApiTemp32;
-    LUNA_API_SIM(luna_dot_prod_i32i32o32)(in1, in2, pApiTemp32, size, shift);
+    luna_dot_prod_i32i32o32(in1, in2, pApiTemp32, size, shift);
     *dot_value = *pApiTemp32;
 }
 
@@ -101,7 +238,7 @@ void LunaOffsetI32O32(int32_t* in, int32_t scale, int32_t* out, int16_t size, in
 {
     //extern int32_t *pApiTemp32;
     *pApiTemp32 = scale;
-    LUNA_API_SIM(luna_offset_i32i32o32)(in, *pApiTemp32, out, size, shift);
+    luna_offset_i32i32o32(in, *pApiTemp32, out, size, shift);
 }
 
 void CalculateDcEstLuna(int32_t* in_re, int32_t* in_im, complexint32* cDcEstRx)
@@ -109,7 +246,7 @@ void CalculateDcEstLuna(int32_t* in_re, int32_t* in_im, complexint32* cDcEstRx)
     DcEstLuna(in_re, in_im, &(cDcEstRx->re), &(cDcEstRx->im));
     LunaOffsetI32O32(in_re, -1 * cDcEstRx->re, in_re, SEL_LEN, 0);
     LunaOffsetI32O32(in_im, -1 * cDcEstRx->im, in_im, SEL_LEN, 0);
-    //CLOGI("LUNA cDcEstRx.re=%d,cDcEstRx.im = %d\n",cDcEstRx->re,cDcEstRx->im);
+    //RF_LOGI("LUNA cDcEstRx.re=%d,cDcEstRx.im = %d\n",cDcEstRx->re,cDcEstRx->im);
     return;
 }
 
@@ -128,7 +265,7 @@ void CalculatePowerWithDcLuna(int32_t* in_re, int32_t* in_im, uint32_t* uPower)
 void LunaDotProdI32O64(int32_t* in1, int32_t* in2, int64_t* dot_value, int16_t size, int16_t shift)
 {
     //extern int64_t *pApiTemp64;
-    LUNA_API_SIM(luna_dot_prod_i32i32o64)(in1, in2, pApiTemp64, size, shift);
+    luna_dot_prod_i32i32o64(in1, in2, pApiTemp64, size, shift);
     *dot_value = *pApiTemp64;
 }
 
@@ -229,7 +366,7 @@ void CalculateGainEstLuna(int32_t* x_re, int32_t* x_im, int32_t* y_re, int32_t* 
     complexint32 gainTmp = { 512 };
 
     //complexint32 cXYSignal[SEL_LEN] = { 0 };
-    //LUNA_API_SIM(luna_clx_conj_mul_i32i32o32)(&cYSignal[uTimeEstStart], &cXSignal[uTimeEstStart], &cXYSignal[0], uTimeEstLen, 3);
+    //luna_clx_conj_mul_i32i32o32(&cYSignal[uTimeEstStart], &cXSignal[uTimeEstStart], &cXYSignal[0], uTimeEstLen, 3);
     //SumComplex32Luna(cXYSignal, &cTrFbSum, uTimeEstLen, 0);
 
     DotComplex32Luna(y_re, y_im,x_re, x_im, &cTrFbSum.re, &cTrFbSum.im, 1, uTimeEstLen, 3);
@@ -247,7 +384,7 @@ void CalculateGainEstLuna(int32_t* x_re, int32_t* x_im, int32_t* y_re, int32_t* 
 
 void FbCompGainLuna(int32_t* x_re, int32_t* x_im, complexint16 cGain)
 {
-    //LUNA_API_SIM(luna_scale_i32i32o32)()
+    //luna_scale_i32i32o32()
     int32_t ac;
     int32_t bd;
     int32_t ad;
@@ -261,6 +398,27 @@ void FbCompGainLuna(int32_t* x_re, int32_t* x_im, complexint16 cGain)
         x_re[idx] = (ac - bd + (1 << 10)) >> 11;
         x_im[idx] = (ad + bc + (1 << 10)) >> 11;
     }
+}
+
+uint16_t _fix_sqrt(uint32_t x)
+{
+    uint32_t rem = 0;
+    uint32_t root = 0;
+    uint32_t divisor = 0;
+    int i = 0;
+    for (i = 0; i < 16; i++)
+    {
+        root <<= 1;
+        rem = ((rem << 2) + (x >> 30));
+        x <<= 2;
+        divisor = (root << 1) + 1;
+        if (divisor <= rem)
+        {
+            rem -= divisor;
+            root++;
+        }
+    }
+    return (uint16_t)root;
 }
 
 void TxIqEstLuna(int32_t* x_re, int32_t* x_im, int16_t iIntdelay, int16_t* iC21, int16_t* iC22)
@@ -283,64 +441,15 @@ void TxIqEstLuna(int32_t* x_re, int32_t* x_im, int16_t iIntdelay, int16_t* iC21,
       }*/
     g21 = (iIQ2Sum << 15) / (iI2Sum);
     g22 = (iQ2Sum << 15) / (iI2Sum);
-    g22 = fix_sqrt(g22 << 15);
+    g22 = _fix_sqrt(g22 << 15);
     g21 = (g21 + ((g22 * -82) >> 11)) >> 4;
     g22 = (g22 * 2102) >> 15;
     *iC21 = (int16_t)(-1 * g21);
     *iC22 = (int16_t)(((int32_t)1 << 22) / g22);
-    CLOGI("[luna]g21=%d g22=%d iC21=%d iC22=%d\n", g21, g22, *iC21, *iC22);
+    //RF_LOGI("[luna]g21=%d g22=%d iC21=%d iC22=%d\n", g21, g22, *iC21, *iC22);
 }
 
 
-int16_t CalculateDpdParaLuna(int32_t* x_re, int32_t* x_im, int32_t* y_re, int32_t* y_im, uint8_t iOrder, uint8_t iMem, complexint16* cLegcyPara, complexint16* cParaEst, uint16_t iCalLen, uint8_t iIterNum, uint16_t uGainOffset)
-{
-    int iParaLen = PREDLEN;
-    complexint32 cCrossMartix[PREDLEN] = { 0 };
-#if 0
-    CLOGI("=====================\n");
-    for(int i=0;i<5;i++)
-    {
-        CLOGI("LUNA x_re[i].re=%d,x_re[i].im = %d\n",*(x_re+i),*(x_im+i));
-        CLOGI("LUNA y_re[i].re=%d,y_re[i].im = %d\n",*(y_re+i),*(y_im+i));
-    }
-#endif
-    LUNA_API_SIM(luna_sub_i32i32o32)(x_re, y_re, y_re, iCalLen, 0);
-    LUNA_API_SIM(luna_sub_i32i32o32)(x_im, y_im, y_im, iCalLen, 0);
-    LUNA_API_SIM(luna_scale_i32i32o32)(y_re, 1 << ERROR_SHIFT, y_re, iCalLen, 0);
-    LUNA_API_SIM(luna_scale_i32i32o32)(y_im, 1 << ERROR_SHIFT, y_im, iCalLen, 0);
-#if 0
-    CLOGI("SUB=====================\n");
-    for(int i=0;i<5;i++)
-    {
-        CLOGI("LUNA x_re[i].re=%d,x_re[i].im = %d\n",*(x_re+i),*(x_im+i));
-        CLOGI("LUNA y_re[i].re=%d,y_re[i].im = %d\n",*(y_re+i),*(y_im+i));
-    }
-#endif
-#if PRINTDATA
-    FILE* fp0;
-    fp0 = fopen("Error.txt", "w");
-    for (int idx = 0;idx < iCalLen; idx++)
-    {
-        fprintf(fp0, "%10d  %10d\n", (cYSignal + idx)->re, (cYSignal + idx)->im);
-    }
-    fclose(fp0);
-#endif
-    CalculateCrossMatrixLuna(x_re, x_im, y_re, y_im, iOrder, iMem, EST_LEN, 2, cCrossMartix);
-#if 0
-    for(int i_cc = 0; i_cc < PREDLEN;i_cc ++)
-    {
-        CLOGI("LUNA cCrossMartix[%d].re=%d,cCrossMartix[i].im = %d\n",i_cc,cCrossMartix[i_cc].re,cCrossMartix[i_cc].im);
-    }
-#endif
-    CalculateParaLuna(cCrossMartix, cLegcyPara, cParaEst, iOrder, iMem, iIterNum, uGainOffset);
-    //CalculateCrossMatrix(cXSignal, cYSignal, iOrder, iMem, EST_LEN, 2, cCrossMartix);
-    //CalculatePara(cCrossMartix, cLegcyPara, cParaEst, iOrder, iMem, iIterNum, uGainOffset);
-
-    return 0;
-};
-
-complexint32 cBufferData[MAX_ORDER][MAX_MEMORY] = { 0 };
-complexint32 cCrossMartixBuffer[MAX_ORDER][MAX_MEMORY] = { 0 };
 void CalculateCrossMatrixLuna(int32_t* x_re, int32_t* x_im, int32_t* y_re, int32_t* y_im, uint8_t iOrder, uint8_t iMem, uint16_t iCalLen, uint16_t iStartIdx, complexint32* cCrossMartix)
 {
     uint16_t uAmpTmp;
@@ -362,14 +471,14 @@ void CalculateCrossMatrixLuna(int32_t* x_re, int32_t* x_im, int32_t* y_re, int32
         //iAmpSig[idxT] = CalculateAmp16(cXAbsTmp, 0);
         *(pAmpSig + idxT) = CalculateAmp16(cXAbsTmp, 0);
     }
-    LUNA_API_SIM(luna_scale_i32i32o32)(x_re, 1 << 19, x_re, iCalLen + iStartIdx, 0);
-    LUNA_API_SIM(luna_scale_i32i32o32)(x_im, 1 << 19, x_im, iCalLen + iStartIdx, 0);
+    luna_scale_i32i32o32(x_re, 1 << 19, x_re, iCalLen + iStartIdx, 0);
+    luna_scale_i32i32o32(x_im, 1 << 19, x_im, iCalLen + iStartIdx, 0);
     for (int idxO = 0;idxO < iOrder; idxO++)
     {
         if (idxO > 0)
         {
-            LUNA_API_SIM(luna_mul_i32i32o32)(x_re, pAmpSig, x_re, iCalLen + iStartIdx, 14);
-            LUNA_API_SIM(luna_mul_i32i32o32)(x_im, pAmpSig, x_im, iCalLen + iStartIdx, 14);
+            luna_mul_i32i32o32(x_re, pAmpSig, x_re, iCalLen + iStartIdx, 14);
+            luna_mul_i32i32o32(x_im, pAmpSig, x_im, iCalLen + iStartIdx, 14);
         }
 #if 0
         printf("-----------------------------------\n");
@@ -383,7 +492,7 @@ void CalculateCrossMatrixLuna(int32_t* x_re, int32_t* x_im, int32_t* y_re, int32
             if (PREDSEL1[idxM][idxO])
             {
                 DotComplex32Luna(y_re + iStartIdx, y_im + iStartIdx, x_re + iStartIdx - idxM, x_im + iStartIdx - idxM, &cCrossMartixBuffer[idxO][idxM].re, &cCrossMartixBuffer[idxO][idxM].im, 1, iCalLen, 13 + ERROR_SHIFT + CROSS_SHIFT);
-                //CLOGI("cCrossMartixBuffer[i].re=%d,cCrossMartixBuffer[i].im = %d\n",cCrossMartixBuffer[idxO][idxM].re,cCrossMartixBuffer[idxO][idxM].im);
+                //RF_LOGI("cCrossMartixBuffer[i].re=%d,cCrossMartixBuffer[i].im = %d\n",cCrossMartixBuffer[idxO][idxM].re,cCrossMartixBuffer[idxO][idxM].im);
                 //DotComplex32Luna(y_re + iStartIdx, y_im + iStartIdx, x_re + iStartIdx - idxM, x_im + iStartIdx - idxM, &cCrossMartixBuffer[idxO][idxM].re, &cCrossMartixBuffer[idxO][idxM].im, 1, 1, 13);
             }
         }
@@ -403,12 +512,12 @@ void CalculateCrossMatrixLuna(int32_t* x_re, int32_t* x_im, int32_t* y_re, int32
         }
     }
 #if 0
-    CLOGD("cCrossMartix:");
+    RF_LOGD("cCrossMartix:");
     for (int idxM = 0;idxM < MAX_MEMORY;idxM++)
     {
         for (int idxO = 0;idxO < MAX_ORDER;idxO++)
         {
-            CLOGD("%10d  %10d\n", (cCrossMartix + (idxO + MAX_ORDER * idxM))->re, (cCrossMartix + (idxO + MAX_ORDER * idxM))->im);
+            RF_LOGD("%10d  %10d\n", (cCrossMartix + (idxO + MAX_ORDER * idxM))->re, (cCrossMartix + (idxO + MAX_ORDER * idxM))->im);
         }
     }
 #endif
@@ -525,4 +634,104 @@ uint32_t CalculateParaLuna(complexint32* cCrossMartix, complexint16* cLegcyPara,
         (cParaEst + idxP)->im = (int16_t)cParaUpdate[idxP].im;
     }
     return 0;
+}
+
+
+int16_t CalculateDpdParaLuna(int32_t* x_re, int32_t* x_im, int32_t* y_re, int32_t* y_im, uint8_t iOrder, uint8_t iMem, complexint16* cLegcyPara, complexint16* cParaEst, uint16_t iCalLen, uint8_t iIterNum, uint16_t uGainOffset)
+{
+    int iParaLen = PREDLEN;
+    complexint32 cCrossMartix[PREDLEN] = { 0 };
+#if 0
+    RF_LOGI("=====================\n");
+    for(int i=0;i<5;i++)
+    {
+        RF_LOGI("LUNA x_re[i].re=%d,x_re[i].im = %d\n",*(x_re+i),*(x_im+i));
+        RF_LOGI("LUNA y_re[i].re=%d,y_re[i].im = %d\n",*(y_re+i),*(y_im+i));
+    }
+#endif
+    luna_sub_i32i32o32(x_re, y_re, y_re, iCalLen, 0);
+    luna_sub_i32i32o32(x_im, y_im, y_im, iCalLen, 0);
+    luna_scale_i32i32o32(y_re, 1 << ERROR_SHIFT, y_re, iCalLen, 0);
+    luna_scale_i32i32o32(y_im, 1 << ERROR_SHIFT, y_im, iCalLen, 0);
+#if 0
+    RF_LOGI("SUB=====================\n");
+    for(int i=0;i<5;i++)
+    {
+        RF_LOGI("LUNA x_re[i].re=%d,x_re[i].im = %d\n",*(x_re+i),*(x_im+i));
+        RF_LOGI("LUNA y_re[i].re=%d,y_re[i].im = %d\n",*(y_re+i),*(y_im+i));
+    }
+#endif
+#if PRINTDATA
+    FILE* fp0;
+    fp0 = fopen("Error.txt", "w");
+    for (int idx = 0;idx < iCalLen; idx++)
+    {
+        fprintf(fp0, "%10d  %10d\n", (cYSignal + idx)->re, (cYSignal + idx)->im);
+    }
+    fclose(fp0);
+#endif
+    CalculateCrossMatrixLuna(x_re, x_im, y_re, y_im, iOrder, iMem, EST_LEN, 2, cCrossMartix);
+#if 0
+    for(int i_cc = 0; i_cc < PREDLEN;i_cc ++)
+    {
+        RF_LOGI("LUNA cCrossMartix[%d].re=%d,cCrossMartix[i].im = %d\n",i_cc,cCrossMartix[i_cc].re,cCrossMartix[i_cc].im);
+    }
+#endif
+    CalculateParaLuna(cCrossMartix, cLegcyPara, cParaEst, iOrder, iMem, iIterNum, uGainOffset);
+    //CalculateCrossMatrix(cXSignal, cYSignal, iOrder, iMem, EST_LEN, 2, cCrossMartix);
+    //CalculatePara(cCrossMartix, cLegcyPara, cParaEst, iOrder, iMem, iIterNum, uGainOffset);
+
+    return 0;
+};
+
+
+void luna_dpd_calc(
+    complexint16 *iTxSignalVec,
+    complexint16 *iFbSignalVec,
+    complexint16 *cFbGain,
+    int16_t *c21,
+    int16_t *c22,
+    complexint16 *cLegcyPara,
+    complexint16 *cParaEst,
+    int8_t pwr_idx,
+    int8_t pwr_idx_iq,
+    uint8_t iOrder,
+    uint8_t iMem,
+    uint8_t dpd_itr,
+    uint8_t t)
+{
+    uint8_t uTimeEstStartTx = 0;
+    uint8_t uTimeEstStartFb = 0;
+    uint16_t uTimeEstWinLen = 4000;
+    uint8_t uTimeEstLen = 9;
+    int16_t iIntDelay = 0;
+    int16_t iFracDelay = 0;
+    int16_t uGainOffsetDiv = 2048;//1771;
+    complexint32 mix_on_dc_luna = {0};
+
+    for (int i = 0; i < SEL_LEN; i++)
+    {
+        iFbSignalVecLunaRe[i] = SIGN(iFbSignalVec[i].re & 0x0FFF, 12);
+        iFbSignalVecLunaIm[i] = SIGN(iFbSignalVec[i].im & 0x0FFF, 12);
+    }
+    for (int i = 0; i < SEL_LEN; i++)
+    {
+        iTxSignalVecLunaRe[i] = iTxSignalVec[i].re;
+        iTxSignalVecLunaIm[i] = iTxSignalVec[i].im;
+    }
+
+    CalculateDcEstLuna(iFbSignalVecLunaRe, iFbSignalVecLunaIm, &mix_on_dc_luna);
+
+    CalculateTimeEstLuna(iTxSignalVecLunaRe, iTxSignalVecLunaIm, iFbSignalVecLunaRe, iFbSignalVecLunaIm, uTimeEstStartTx, uTimeEstStartFb, uTimeEstWinLen, uTimeEstLen, &iIntDelay, &iFracDelay);
+
+    FbCompTimeLuna(iFbSignalVecLunaRe, iFbSignalVecLunaIm, iFracDelay);
+
+    CalculateGainEstLuna(iTxSignalVecLunaRe, iTxSignalVecLunaIm, iFbSignalVecLunaRe + iIntDelay, iFbSignalVecLunaIm + iIntDelay, 0, 4000, cFbGain);
+
+    FbCompGainLuna(iFbSignalVecLunaRe, iFbSignalVecLunaIm, *cFbGain);
+
+    if (pwr_idx_iq == pwr_idx)
+        TxIqEstLuna(iFbSignalVecLunaRe, iFbSignalVecLunaIm, iIntDelay, c21, c22);
+
+    CalculateDpdParaLuna(iTxSignalVecLunaRe, iTxSignalVecLunaIm, iFbSignalVecLunaRe + iIntDelay, iFbSignalVecLunaIm + iIntDelay, iOrder, iMem, cLegcyPara, cParaEst, 4080, dpd_itr, uGainOffsetDiv);
 }

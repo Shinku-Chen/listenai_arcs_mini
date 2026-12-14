@@ -129,5 +129,7 @@ ls_err_t wifi_set_pmk(uint8_t pmk[32]);
 
 ls_err_t wifi_calc_pmk(uint8_t ssid[33], uint8_t ssid_len, uint8_t passphrase[65], uint8_t passphrase_len, uint8_t pmk[32]);
 
+int8_t nv_selfcali_nv_addr_get(uint32_t * addr);
+
 
 #endif

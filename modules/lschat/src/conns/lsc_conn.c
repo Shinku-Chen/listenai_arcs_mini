@@ -17,6 +17,17 @@ __attribute__((weak)) const char *lsc_get_firmware_type(void);
 __attribute__((weak)) const char *lsc_get_firmware_version(void);
 
 static lsc_conn_t *g_lsc_conn_obj = NULL;
+static volatile bool g_lsc_ws_heartbeat_enabled = true;
+
+int lsc_set_ws_heartbeat_enabled(bool enabled)
+{
+	g_lsc_ws_heartbeat_enabled = enabled;
+	if (g_lsc_conn_obj != NULL && g_lsc_conn_obj->ws_hdl != NULL) {
+		return lisa_ws_set_heartbeat_enabled(g_lsc_conn_obj->ws_hdl, enabled) == LISA_WS_OK
+			? LSC_OK : LSC_ERR;
+	}
+	return LSC_OK;
+}
 
 int lsc_set_device_mode(lsc_device_mode_t device_mode)
 {
@@ -238,6 +249,7 @@ static int conn_connect(char *token)
 		}
 		LISA_NLOGI("ws_hdl recreated");
 	}
+	(void)lisa_ws_set_heartbeat_enabled(conn->ws_hdl, g_lsc_ws_heartbeat_enabled);
 
 	ret = conn_update_auth_header(token);
 	CHECK_COND_RETURN_VAL(ret == LSC_OK, LSC_INVALID_STATE, "update auth header faild");
@@ -467,6 +479,7 @@ lsc_conn_t *lsc_conn_create(lsc_server_config_t *server_config)
 		LISA_NLOGE("lisa websocket new failed");
 		goto _err;
 	}
+	(void)lisa_ws_set_heartbeat_enabled(conn->ws_hdl, g_lsc_ws_heartbeat_enabled);
 
 	return conn;
 _err:

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+
+menu "AMR decoder"
+
+config SDK_MODULE_AMR_DECODER
+	bool "Enable AMR-NB decoder"
+	select LISA_OS
+	help
+	  Enable the pure C99 AMR-NB speech decoder.
+
+endmenu

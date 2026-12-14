@@ -15,11 +15,52 @@ endif
 #exclude subdirs
 exclude_dirs=
 
-#files want to build: eg. CSRCS=a.c  CPPSRCS=b.cpp  SSRCS=c.S
-ifeq ("$(CFG_AMP_IPC_SLAVE)", "1")
-CSRCS	= bt_stack_hal.c bt_ip_hal.c bt_app_hal.c
+# Interface headers are shared by the IPC Wi-Fi/BT AP and CP targets. Keep a
+# fallback for legacy targets that still provide their own interface directory.
+BT_APP_IF_PATH ?= $(TOPDIR)/src/${APP_PATH}/if
+ifeq ("$(wildcard $(BT_APP_IF_PATH)/bt_if/bt_stack_cfg.h)", "")
+BT_APP_IF_PATH := $(TOPDIR)/src/${APP_PATH}/../if
+endif
+
+# BT IPC is opt-in: CFG_AMP_IPC can belong to another subsystem such as Wi-Fi.
+# Resolve the local protocol ownership independently from the generic AMP IPC
+# endpoint; BT HCI direction is derived from the local Host/Controller flags.
+ifeq ("$(strip $(BT_CFG_LOCAL_HOST))", "")
+BT_CFG_LOCAL_HOST = 1
+endif
+
+ifeq ("$(strip $(BT_CFG_LOCAL_CONTROLLER))", "")
+BT_CFG_LOCAL_CONTROLLER = 1
+endif
+
+ifeq ("$(strip $(BT_CFG_IPC_ENABLED))", "")
+BT_CFG_IPC_ENABLED = 0
+endif
+
+ifeq ("$(strip $(BT_CFG_IPC_BT_CHAN))", "")
+ifeq ("$(BT_CFG_IPC_ENABLED)", "1")
+ifeq ("$(strip $(CFG_AMP_IPC_BT_CHAN))", "1")
+BT_CFG_IPC_BT_CHAN = 1
 else
-CSRCS	= $(shell find . -name "*.c")
+BT_CFG_IPC_BT_CHAN = 0
+endif
+else
+BT_CFG_IPC_BT_CHAN = 0
+endif
+endif
+
+# files want to build: eg. CSRCS=a.c  CPPSRCS=b.cpp  SSRCS=c.S
+ifeq ("$(BT_CFG_LOCAL_HOST)", "1")
+CSRCS	= bt_a2dp_dummy.c bt_app_api.c bt_app_handlers.c bt_ble_api.c bt_ble_dummy.c \
+	      bt_classic_api.c bt_classic_call_api.c bt_classic_media_api.c bt_test_api.c \
+	      bt_gap_event_adapter.c bt_hci_ipc_transport.c bt_hfp_dummy.c \
+	      bt_le_audio.c bt_le_audio_tmap.c bt_platform.c \
+	      bt_storage_port.c bt_task_ble.c \
+	      bt_task_classic.c bt_task_control.c bt_task_core.c \
+	      bt_task_le_audio.c
+else
+CSRCS	= bt_task_core.c bt_storage_port.c bt_hci_ipc_transport.c \
+	      bt_platform.c bt_app_api.c bt_task_control.c bt_test_api.c
 endif
 CPPSRCS	=
 SSRCS	=
@@ -55,8 +96,24 @@ CFLAGS  = -I $(TOPDIR)/include/NMSIS/Core/Include \
 		-I $(TOPDIR)/modules/audio/api \
 		-I $(TOPDIR)/include/nvs \
 		-I $(TOPDIR)/src/${APP_PATH} \
-		-I $(TOPDIR)/src/${APP_PATH}/if/bt_if \
+		-I $(BT_APP_IF_PATH) \
+		-I $(BT_APP_IF_PATH)/bt_if \
+
+CFLAGS += -DBT_CFG_IPC_ENABLED=$(BT_CFG_IPC_ENABLED) \
+		-DBT_CFG_LOCAL_HOST=$(BT_CFG_LOCAL_HOST) \
+		-DBT_CFG_LOCAL_CONTROLLER=$(BT_CFG_LOCAL_CONTROLLER) \
+		-DBT_CFG_IPC_BT_CHAN=$(BT_CFG_IPC_BT_CHAN)
 		  
+ifeq ($(MFG_RAM_TEST), 1)
+CFLAGS += -DMFG_RAM_TEST
+endif
+
+# WCN_TYPE=both_single => BT classic only (no BLE host roles). bt_hal/*.c guard
+# adv/scan/connect wrappers with `#if (BLE_HOST_PRESENT) && !defined(WCN_TYPE_BT_SINGLE)`,
+# so they compile only when BLE host is present AND this is not BT-single mode.
+# Mirror chip/arcs/atcmd/Makefile & chip/arcs/wcnd/Makefile mapping.
+ifeq ($(strip $(WCN_TYPE)), both_single)
+CFLAGS += -DWCN_TYPE_BT_SINGLE
+endif
 
 include $(TOPDIR)/rules.mk
-

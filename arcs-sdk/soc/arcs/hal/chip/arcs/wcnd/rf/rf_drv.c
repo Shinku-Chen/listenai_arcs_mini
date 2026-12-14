@@ -15,7 +15,6 @@
  */
 
 
-#include "log_print.h"
 #include "systick.h"
 #include "arcs_ap.h"
 #include "rf_drv.h"
@@ -24,6 +23,9 @@
 #include "nv_config.h"
 #include "ls_misc.h"
 #include "wf_soc_drv.h"
+#include "rf_log.h"
+
+#include <string.h>
 
 #include "nv_otp.h"
 #include "rf_fxp.h"
@@ -43,7 +45,12 @@
 #define READ8_F(addr_oft) (*(volatile uint8_t *)(FLASH_NV_BASE_ADDR+addr_oft))
 #define ARRAY_SIZE(arr)              (sizeof(arr) / sizeof((arr)[0]))
 
+#if RF_BOARD_VER == 2
 #define TEMP_BOTTOM (-35)
+#else
+#define TEMP_BOTTOM (-25)
+#endif
+
 #define TEMP_STEP (10)
 #define TEMP_REG_NUM 2
 #define TEMP_LDO_THRESH (-20)
@@ -52,64 +59,90 @@ extern uint8_t wf_power_offset_en;
 
 static void rf_set_wf_ppa_gain(uint8_t index, uint8_t ppa_val);
 
-#if CONFIG_PM
-#define RF_REG_TOTAL_LEN         133
+uint32_t rfloglvl = CLOG_LEVEL_WARN;//CLOG_LEVEL_DEBUG;
 
+#if CONFIG_PM
 struct rf_reg_info
 {
     volatile uint32_t *addr;
     uint32_t len;
+    uint32_t *value;
 };
 
-static struct rf_reg_info rf_reg_context[] =
+#define RF_REG_RANGE(reg, n)    {&(reg).all, (n), (uint32_t [n]){0}}
+
+static const struct rf_reg_info rf_reg_context[] =
 {
-    {&IP_RFIF->REG_CTRL0.all, 2},
-    {&IP_RFIF->REG_DELAY_CTRL0.all, 3},
-    {&IP_RFIF->REG_RX_LOGIC0.all, 59},
-    {&IP_RFIF->REG_RX_LOGIC59.all, 3},
-    {&IP_RFIF->REG_RX_LOGIC62.all, 1},
-    {&IP_RFIF->REG_TX_LOGIC0.all, 2},
+    /* ---- RFIF ---- */
+#if defined(WCN_TYPE_BT)
+    RF_REG_RANGE(IP_RFIF->REG_CTRL0, 1),                        /* BT force/coexistence; WiFi fields are reinitialized by PHY */
+#endif
+    RF_REG_RANGE(IP_RFIF->REG_DELAY_CTRL0, 3),                  /* rf_delay_config */
+    RF_REG_RANGE(IP_RFIF->REG_TX_DAC_LOGIC0, 1),                /* RFDAC trim: POR and temperature compensation */
+    RF_REG_RANGE(IP_RFIF->REG_SX_REG0, 3),                      /* SX_REG0 (LDO trim) through SX_REG1 */
+    RF_REG_RANGE(IP_RFIF->REG_SX_REG3, 1),                      /* SX_REG3 (VCO KVCO and VARBIAS RC_SEL) */
+    RF_REG_RANGE(IP_RFIF->REG_LOGEN_LOGIC0, 1),                 /* rf_war_config */
+#if defined(WCN_TYPE_BT)
+    RF_REG_RANGE(IP_RFIF->REG_RX_LOGIC5, 50),                   /* LNA bias, BT/WiFi DCOC, LNA ATT and ABB_CAP */
+#else
+    /* Skip BT DCOC DAC tables (RX_LOGIC7-15/29-37) without BT. */
+    RF_REG_RANGE(IP_RFIF->REG_RX_LOGIC5, 2),
+    RF_REG_RANGE(IP_RFIF->REG_RX_LOGIC16, 13),
+    RF_REG_RANGE(IP_RFIF->REG_RX_LOGIC38, 17),
+#endif
+    RF_REG_RANGE(IP_RFIF->REG_RX_LOGIC58, 6),                   /* LNA HG bias and RX_REG3 */
+    RF_REG_RANGE(IP_RFIF->REG_RX_LOGIC62, 1),                   /* DCOC SCQ */
+    RF_REG_RANGE(IP_RFIF->REG_TX_LOGIC0, 19),                   /* PPA gain/cap, PA bias/cap and ABB TIA RFB */
 
-    {&IP_NEW_DFE->REG_CFR_POST_DIG_GAIN_0.all, 10},
-    {&IP_NEW_DFE->REG_RXIQ_BANK0_CFG0.all, 3},
-    {&IP_NEW_DFE->REG_RXIQ_BANK1_CFG0.all, 3},
-    {&IP_NEW_DFE->REG_COMPS_CFG0.all, 1},
-    {&IP_NEW_DFE->REG_TPC_CTRL_DCCOMP_I0.all, 10},
-    {&IP_NEW_DFE->REG_TPC_CTRL_DCCOMP_Q0.all, 10},
-    {&IP_NEW_DFE->REG_TPC_CTRL_IQCOMP_I0.all, 10},
-    {&IP_NEW_DFE->REG_TPC_CTRL_IQCOMP_Q0.all, 10},
+    /* ---- NEW_DFE ---- */
+    /* PHY resume does not repeat channel-specific spur elimination. Restore
+     * the DFE settings here; WIFI_CTRL spur settings are outside RF scope. */
+    RF_REG_RANGE(IP_NEW_DFE->REG_NEW_DFE_NOTCH_COEF, 3),
+    RF_REG_RANGE(IP_NEW_DFE->REG_AGC_TOP_CFG0, 2),
+    RF_REG_RANGE(IP_NEW_DFE->REG_AGC_STAG_CFG0, 4),
+    RF_REG_RANGE(IP_NEW_DFE->REG_AGC_STAG_CFG6, 1),
+    RF_REG_RANGE(IP_NEW_DFE->REG_DFE_SPUR_CANCEL_CTRL0, 2),
+    RF_REG_RANGE(IP_NEW_DFE->REG_TX_CFR_COMMON_13, 3),
+    RF_REG_RANGE(IP_NEW_DFE->REG_DAC_PRE_AND_POST_DC_COMP, 1),
+    /* Six DPD tables of 15 words. Skip reserved word 0x3DC, as in
+     * wf_cali_txdpd_result(). Runtime calibration only stores these in HW. */
+    RF_REG_RANGE(IP_NEW_DFE->REG_PRE_D_PARA_A00_0, 40),           /* 0x33C-0x3D8 */
+    RF_REG_RANGE(IP_NEW_DFE->REG_PRE_D_PARA_A20_2, 50),           /* 0x3E0-0x4A4 */
+    RF_REG_RANGE(IP_NEW_DFE->REG_RXIQ_BANK0_CFG0, 6),            /* RXIQ banks 0/1 */
+    RF_REG_RANGE(IP_NEW_DFE->REG_CFR_POST_DIG_GAIN_0, 10),       /* Digital gain indices 0-18 */
+    RF_REG_RANGE(IP_NEW_DFE->REG_PRE_D_EN_AND_LUT_IDX_0, 5),     /* DPD mapping retained with dpd_cfg_table */
+    RF_REG_RANGE(IP_NEW_DFE->REG_RX_FDIQ_COMP_6, 1),
+    RF_REG_RANGE(IP_NEW_DFE->REG_TPC_CTRL_COMMON, 1),            /* Power limits and temperature offset */
+    RF_REG_RANGE(IP_NEW_DFE->REG_TPC_CTRL_IQCOMP_I0, 40),        /* TXIQ I/Q and TXDC I/Q */
 
-    {&IP_CMN_SYS->REG_SYS_EFUSE_SEL.all, 1},
-    {&IP_CMN_IOMUX->REG_PAD_FLASHIO_00.all, 5},
-    {0, 0}
+    /* ---- CMN / IOMUX (rf_por_config) ---- */
+    RF_REG_RANGE(IP_CMN_SYS->REG_SYS_EFUSE_SEL, 1),
+    RF_REG_RANGE(IP_CMN_IOMUX->REG_PAD_FLASHIO_00, 6),
 };
 
-
-static uint32_t rf_reg_stash[RF_REG_TOTAL_LEN];
-
+/* Set after saving registers, clear after restoring them. During PHY resume,
+ * skip DPD remapping with the not-yet-restored power offset and NV table reloads;
+ * restore the saved coefficients/mapping without changing dpd_cfg_table. */
+static volatile uint8_t rf_pm_suspended;
 
 static void rf_save_regs(void)
 {
-    uint32_t *stash_ptr = rf_reg_stash;
-
     for (int32_t i = 0; i < ARRAY_SIZE(rf_reg_context); i++)
     {
         for (int32_t j = 0; j < rf_reg_context[i].len; j++)
         {
-            *stash_ptr++ = MEM_RD32(&rf_reg_context[i].addr[j]);
+            rf_reg_context[i].value[j] = MEM_RD32(&rf_reg_context[i].addr[j]);
         }
     }
 }
 
 static void rf_restore_regs(void)
 {
-    const volatile uint32_t *stash_ptr = rf_reg_stash;
-
     for (int32_t i = 0; i < ARRAY_SIZE(rf_reg_context); i++)
     {
         for (int32_t j = 0; j < rf_reg_context[i].len; j++)
         {
-            MEM_WR32(&rf_reg_context[i].addr[j], *stash_ptr++);
+            MEM_WR32(&rf_reg_context[i].addr[j], rf_reg_context[i].value[j]);
         }
     }
 }
@@ -125,10 +158,6 @@ extern uint32_t  CALI_MEM_END_ADDR;
 extern uint32_t CALI_MEM_START_OFFSET;
 extern uint32_t CALI_MEM_MID_OFFSET;
 extern uint32_t CALI_MEM_END_OFFSET;
-
-#if RF_BOARD_VER == 2
-int8_t  wf_power_offset_reg[3] = {-4, 0, 8};
-#endif
 
 _PM_TEXT_TEXT int rf_udelay(uint32_t us)
 {
@@ -177,11 +206,13 @@ void bt_clk_init(void)
 
 uint8_t rf_get_version(void)
 {
-    return 1;
+    return RF_OPS_API_VER_CURRENT;
 }
 
-void rf_por_config(uint8_t rf_ver)
+void rf_por_config(void)
 {
+    IP_RFIF->REG_SX_REG3.bit.RF_SX_VCO_KVCO = 7; /* Product RF tuning; retain across release updates. */
+    IP_RFIF->REG_SX_REG3.bit.RF_SX_VCO_VARBIAS_RC_SEL = 0;
     /* Following code piece is generated from Arcs_D0_POR.xls (RF, register/rfif_reg.h) */
     IP_RFIF->REG_TX_LOGIC9.bit.REG_RF_TX_PA_BIASL_WF_OFDM = 9; // fkxiong@2024-11-18
     IP_RFIF->REG_TX_LOGIC9.bit.REG_RF_TX_PA_BIASL_WF_DSSS = 10; // fkxiong@2024-11-14
@@ -255,6 +286,7 @@ void rf_por_config(uint8_t rf_ver)
     IP_RFIF->REG_TX_LOGIC11.bit.REG_RF_TX_PA_IPTAT_CS_WF_DSSS = 0; // fkxiong@2024-12-12
     IP_RFIF->REG_TX_REG1.bit.RF_TX_PA_IPTAT_CAS_BT = 0; // fkxiong@2024-12-12
     IP_RFIF->REG_TX_REG1.bit.RF_TX_PA_IPTAT_CS_BT = 0; // fkxiong@2024-12-12
+    IP_RFIF->REG_TX_REG3.bit.RF_TX_ABB_TIA_RFB_BT = 3;
     IP_RFIF->REG_TX_REG3.bit.RF_TX_ABB_TIA_POW = 5; // fkxiong@2024-12-12
     IP_RFIF->REG_TX_LOGIC0.bit.REG_RF_TX_PPA_CAP_SW_WF_0_OFDM = 15; // fkxiong@2025-01-20
     IP_RFIF->REG_TX_LOGIC0.bit.REG_RF_TX_PPA_CAP_SW_WF_1_OFDM = 12; // fkxiong@2025-01-20
@@ -262,6 +294,7 @@ void rf_por_config(uint8_t rf_ver)
     IP_RFIF->REG_TX_LOGIC1.bit.REG_RF_TX_PPA_CAP_SW_BT_0 = 15; // fkxiong@2025-01-20
     IP_RFIF->REG_TX_LOGIC1.bit.REG_RF_TX_PPA_CAP_SW_BT_1 = 12; // fkxiong@2025-01-20
     IP_RFIF->REG_TX_LOGIC1.bit.REG_RF_TX_PPA_CAP_SW_BT_2 = 10; // fkxiong@2025-01-20
+    IP_RFIF->REG_TX_LOGIC12.bit.REG_RF_TX_ABB_TIA_CFB_1_OFDM =7; // fkxiong@2026-11-17
     /* Following code piece is generated from Arcs_D0_POR.xls (modem, register/bt_modem_reg.h) */
     /* Following code piece is generated from Arcs_D0_POR.xls (link, register/ble_reg.h) */
     /* Following code piece is generated from Arcs_D0_POR.xls (aon_ctrl, register/aon_ctrl_reg.h) */
@@ -327,7 +360,7 @@ void rf_scale_ppa_gain(void)
     int8_t power_max = IP_NEW_DFE->REG_TPC_CTRL_COMMON.bit.CFG_TPC_MAX_POWER;
     int8_t power_sat_thd = power_max - (dpd_cfg_table[DPD_COMP_TABLE_CNT-1].tssi << 2);
 
-    //CLOGI("rf_scale_ppa_gain: offset=%d, max=%d, sat_thd=%d\n", power_offset, power_max, power_sat_thd);
+    //RF_LOGI("rf_scale_ppa_gain: offset=%d, max=%d, sat_thd=%d\n", power_offset, power_max, power_sat_thd);
     if (power_offset <= power_sat_thd) {
         rf_update_ppa_gain();
         return;
@@ -414,7 +447,7 @@ uint8_t rf_get_wf_ppa_gain_by_idx(uint32_t base_addr, uint8_t index)
 static void rf_set_wf_ppa_gain(uint8_t index, uint8_t ppa_val)
 {
     if (index >= 19)
-        CLOGE("invalid wf ppa gain idx(%d)\n", index);
+        RF_LOGE("invalid wf ppa gain idx(%d)\n", index);
     else
         rf_set_wf_ppa_gain_by_idx(RF_PPA_GAIN_WF_BASE_ADDR, index, ppa_val);
 }
@@ -422,7 +455,7 @@ static void rf_set_wf_ppa_gain(uint8_t index, uint8_t ppa_val)
 uint8_t rf_get_wf_ppa_gain(uint8_t index)
 {
     if (index >= 19) {
-        CLOGE("invalid wf ppa gain idx(%d)\n", index);
+        RF_LOGE("invalid wf ppa gain idx(%d)\n", index);
         return 0;
     }
     else {
@@ -445,7 +478,7 @@ uint8_t rf_get_bt_ppa_gain_by_idx(uint32_t base_addr, uint8_t index)
 void rf_set_bt_ppa_gain(uint8_t index, uint8_t ppa_val)
 {
     if (index >= 8)
-        CLOGE("invalid bt ppa gain idx(%d)\n", index);
+        RF_LOGE("invalid bt ppa gain idx(%d)\n", index);
     else if (index == 5)
         RFIF->REG_TX_LOGIC3.bit.REG_RF_TX_PPA_GAIN_BT_5 = ppa_val;
     else if (index == 6)
@@ -459,7 +492,7 @@ void rf_set_bt_ppa_gain(uint8_t index, uint8_t ppa_val)
 uint8_t rf_get_bt_ppa_gain(uint8_t index)
 {
     if (index >= 8) {
-        CLOGE("invalid bt ppa gain idx(%d)\n", index);
+        RF_LOGE("invalid bt ppa gain idx(%d)\n", index);
         return 0;
     }
     else if (index == 7) {
@@ -494,14 +527,14 @@ uint16_t rf_get_wf_dig_gain_by_idx(uint32_t base_addr, uint8_t index)
     uint32_t addr = base_addr + (offset << 2);
     uint32_t rdata = MEM_RD32(addr);
     uint8_t rsf = (index & 0x1) << 4;
-    //CLOGD("get dig gain addr 0x%x, rdata 0x%x, rsf=%d\n", addr, rdata, rsf);
+    //RF_LOGD("get dig gain addr 0x%x, rdata 0x%x, rsf=%d\n", addr, rdata, rsf);
     return (uint16_t)(rdata >> rsf);
 }
 
 void rf_set_wf_dig_gain(uint8_t index, uint16_t dig_val)
 {
     if (index >= 19)
-        CLOGE("invalid wf dig gain idx(%d)\n", index);
+        RF_LOGE("invalid wf dig gain idx(%d)\n", index);
     else
         rf_set_wf_dig_gain_by_idx(RF_DIG_GAIN_WF_BASE_ADDR, index, dig_val);
 }
@@ -509,7 +542,7 @@ void rf_set_wf_dig_gain(uint8_t index, uint16_t dig_val)
 uint16_t rf_get_wf_dig_gain(uint8_t index)
 {
     if (index >= 19) {
-        CLOGE("invalid wf dig gain idx(%d)\n", index);
+        RF_LOGE("invalid wf dig gain idx(%d)\n", index);
         return 0;
     }
     else {
@@ -520,9 +553,9 @@ uint16_t rf_get_wf_dig_gain(uint8_t index)
 void rf_set_wf_abb_gain(uint8_t index, uint8_t abb_val)
 {
     if (index >= 19)
-        CLOGE("invalid wf abb gain idx(%d)\n", index);
+        RF_LOGE("invalid wf abb gain idx(%d)\n", index);
     else if (abb_val >= 8)
-        CLOGE("invalid wf abb value(%d)\n", abb_val);
+        RF_LOGE("invalid wf abb value(%d)\n", abb_val);
     else if (index == 18)
         RFIF->REG_TX_LOGIC14.bit.REG_RF_TX_ABB_TIA_RFB_WF_18 = abb_val;
     else if (index == 17)
@@ -566,7 +599,7 @@ void rf_set_wf_abb_gain(uint8_t index, uint8_t abb_val)
 uint8_t rf_get_wf_abb_gain(uint8_t index)
 {
     if (index >= 19) {
-        CLOGE("invalid wf abb gain idx(%d)\n", index);
+        RF_LOGE("invalid wf abb gain idx(%d)\n", index);
         return -1;
     }
     else if (index == 0)
@@ -657,7 +690,11 @@ void rf_war_config(void)
 }
 
 #if RF_BOARD_VER == 2 //Taoyun
-const static uint32_t temp_reg_map[][TEMP_REG_NUM] =
+/* Runtime-overridable WF temperature compensation table.
+ * Kept writable (non-const) so rf_temp_reg_map_set() can replace it at runtime
+ * (e.g. from NV/flash). Row count is fixed per board type; temp2idx derives it
+ * via sizeof. New data must follow this board's TEMP_BOTTOM/TEMP_STEP grid. */
+static int8_t temp_reg_map[][TEMP_REG_NUM] =
 {
     /* (-oo, -35) */ {30, 7},
     /* [-35, -25) */ {30, 7},
@@ -676,7 +713,53 @@ const static uint32_t temp_reg_map[][TEMP_REG_NUM] =
     /* [+95, +oo) */ {15, 0},
 };
 #else
-const static uint32_t temp_reg_map[][TEMP_REG_NUM] =
+static int8_t temp_reg_map[][TEMP_REG_NUM] =
+{
+    /* (-oo,  -25)  */ {27, 11},
+    /* [-25,  -15)  */ {29, 11},
+    /* [-15,  -05)  */ {0, 11},
+    /* [-05,  +05)  */ {0, 9},
+    /* [+05,  +15)  */ {0, 7},
+    /* [+15,  +25)  */ {0, 5},
+    /* [+25,  +35)  */ {0, 2},
+    /* [+35,  +45)  */ {0, 1},
+    /* [+45,  +55)  */ {2, 0},
+    /* [+55,  +65)  */ {4, 0},
+    /* [+65,  +75)  */ {6, -1},
+    /* [+75,  +85)  */ {8, -2},
+    /* [+85,  +95)  */ {10, -3},
+    /* [+95,  +105) */ {12, -4},
+    /* [+105, +115) */ {14, -5},
+    /* [+115, +125) */ {15, -7},
+    /* [+125, +oo)  */ {15, -8}
+};
+
+/* BT TX power temperature compensation: {RF_TX_ABB_TIA_RFB_BT, RF_TX_PPA_BIASL_BT}
+ * Runtime-overridable via rf_temp_reg_bt_map_set(); shares tbl_idx with
+ * temp_reg_map, so row count / grid must match. */
+static int8_t temp_reg_bt_map[][2] =
+{
+    /* (-oo,  -25)  */ {2, 7},
+    /* [-25,  -15)  */ {2, 7},
+    /* [-15,  -05)  */ {2, 7},
+    /* [-05,  +05)  */ {3, 5},
+    /* [+05,  +15)  */ {3, 5},
+    /* [+15,  +25)  */ {3, 5},
+    /* [+25,  +35)  */ {3, 6},
+    /* [+35,  +45)  */ {3, 6},
+    /* [+45,  +55)  */ {3, 7},
+    /* [+55,  +65)  */ {3, 7},
+    /* [+65,  +75)  */ {3, 7},
+    /* [+75,  +85)  */ {3, 8},
+    /* [+85,  +95)  */ {3, 8},
+    /* [+95,  +105) */ {3, 9},
+    /* [+105, +115) */ {4, 7},
+    /* [+115, +125) */ {4, 7},
+    /* [+125, +oo)  */ {4, 7}
+};
+#endif
+#if 0 //#else
+static int8_t temp_reg_map[][TEMP_REG_NUM] =
 {
     /* (-oo,  -35)  */ {0, 7},
     /* [-35,  -25)  */ {0, 6},
@@ -708,6 +791,265 @@ static inline uint32_t temp2idx(int32_t temp)
     } else {
         return ((temp - TEMP_BOTTOM) / TEMP_STEP + 1);
     }
+}
+
+/* ---- Runtime override API for temp_reg_map / temp_reg_bt_map ----
+ * Row count is board-locked (derived via sizeof); setters only accept the
+ * same row count. New data must follow the current board's TEMP_BOTTOM/TEMP_STEP
+ * grid. After overriding, caller should replay POR (ls_temp_rf_por_config) so
+ * the new table takes effect immediately. Returns 0 on success, -1 on bad args. */
+int rf_temp_reg_map_set(const int8_t (*rows)[2], uint8_t row_cnt)
+{
+    uint8_t expect = (uint8_t)(sizeof(temp_reg_map) / sizeof(temp_reg_map[0]));
+    if (!rows || row_cnt != expect)
+        return -1;
+    memcpy(temp_reg_map, rows, sizeof(temp_reg_map));
+    return 0;
+}
+
+int rf_temp_reg_map_set_row(uint8_t idx, int8_t c0, int8_t c1)
+{
+    if (idx >= (uint8_t)(sizeof(temp_reg_map) / sizeof(temp_reg_map[0])))
+        return -1;
+    temp_reg_map[idx][0] = c0;
+    temp_reg_map[idx][1] = c1;
+    return 0;
+}
+
+int rf_temp_reg_bt_map_set(const int8_t (*rows)[2], uint8_t row_cnt)
+{
+#if RF_BOARD_VER != 2
+    uint8_t expect = (uint8_t)(sizeof(temp_reg_bt_map) / sizeof(temp_reg_bt_map[0]));
+    if (!rows || row_cnt != expect)
+        return -1;
+    memcpy(temp_reg_bt_map, rows, sizeof(temp_reg_bt_map));
+    return 0;
+#else
+    (void)rows; (void)row_cnt;
+    return -1;
+#endif
+}
+
+int rf_temp_reg_bt_map_set_row(uint8_t idx, int8_t c0, int8_t c1)
+{
+#if RF_BOARD_VER != 2
+    if (idx >= (uint8_t)(sizeof(temp_reg_bt_map) / sizeof(temp_reg_bt_map[0])))
+        return -1;
+    temp_reg_bt_map[idx][0] = c0;
+    temp_reg_bt_map[idx][1] = c1;
+    return 0;
+#else
+    (void)idx; (void)c0; (void)c1;
+    return -1;
+#endif
+}
+
+/* Apply compile-time single-row overrides from Makefile
+ * (CFG_TEMP_REG_MAP_ROW_<idx> = c0,c1). Each set macro expands to "c0,c1";
+ * the helper below takes a 2-element array so the macro can be passed as a
+ * compound literal. Called from nv_fixzone_apply_temp_reg_map() as the golden
+ * fallback when NV has no table. No-op when no row macros are defined.
+ * RF_BOARD_VER==2 never reaches here: nv_fixzone_apply_temp_reg_map() is
+ * guarded by #if, so this function is not called on that board. */
+#if defined(TEMP_REG_MAP_ROW_0)  \
+ || defined(TEMP_REG_MAP_ROW_1)  \
+ || defined(TEMP_REG_MAP_ROW_2)  \
+ || defined(TEMP_REG_MAP_ROW_3)  \
+ || defined(TEMP_REG_MAP_ROW_4)  \
+ || defined(TEMP_REG_MAP_ROW_5)  \
+ || defined(TEMP_REG_MAP_ROW_6)  \
+ || defined(TEMP_REG_MAP_ROW_7)  \
+ || defined(TEMP_REG_MAP_ROW_8)  \
+ || defined(TEMP_REG_MAP_ROW_9)  \
+ || defined(TEMP_REG_MAP_ROW_10) \
+ || defined(TEMP_REG_MAP_ROW_11) \
+ || defined(TEMP_REG_MAP_ROW_12) \
+ || defined(TEMP_REG_MAP_ROW_13) \
+ || defined(TEMP_REG_MAP_ROW_14) \
+ || defined(TEMP_REG_MAP_ROW_15) \
+ || defined(TEMP_REG_MAP_ROW_16) \
+ || defined(TEMP_REG_MAP_ROW_17) \
+ || defined(TEMP_REG_MAP_ROW_18) \
+ || defined(TEMP_REG_MAP_ROW_19) \
+ || defined(TEMP_REG_MAP_ROW_20)
+#define _RF_TEMP_REG_MAP_APPLY_ROW(N) \
+    do { if (rf_temp_reg_map_set_row((uint8_t)(N), \
+            (int8_t)((const int8_t[]){TEMP_REG_MAP_ROW_##N})[0], \
+            (int8_t)((const int8_t[]){TEMP_REG_MAP_ROW_##N})[1]) != 0) { \
+            RF_LOGW("temp_reg_map row %d override out of range, skipped\n", (N)); \
+        } } while (0)
+#else
+#define _RF_TEMP_REG_MAP_APPLY_ROW(N)  ((void)0)
+#endif
+
+void rf_temp_reg_map_apply_overrides(void)
+{
+#ifdef TEMP_REG_MAP_ROW_0
+    _RF_TEMP_REG_MAP_APPLY_ROW(0);
+#endif
+#ifdef TEMP_REG_MAP_ROW_1
+    _RF_TEMP_REG_MAP_APPLY_ROW(1);
+#endif
+#ifdef TEMP_REG_MAP_ROW_2
+    _RF_TEMP_REG_MAP_APPLY_ROW(2);
+#endif
+#ifdef TEMP_REG_MAP_ROW_3
+    _RF_TEMP_REG_MAP_APPLY_ROW(3);
+#endif
+#ifdef TEMP_REG_MAP_ROW_4
+    _RF_TEMP_REG_MAP_APPLY_ROW(4);
+#endif
+#ifdef TEMP_REG_MAP_ROW_5
+    _RF_TEMP_REG_MAP_APPLY_ROW(5);
+#endif
+#ifdef TEMP_REG_MAP_ROW_6
+    _RF_TEMP_REG_MAP_APPLY_ROW(6);
+#endif
+#ifdef TEMP_REG_MAP_ROW_7
+    _RF_TEMP_REG_MAP_APPLY_ROW(7);
+#endif
+#ifdef TEMP_REG_MAP_ROW_8
+    _RF_TEMP_REG_MAP_APPLY_ROW(8);
+#endif
+#ifdef TEMP_REG_MAP_ROW_9
+    _RF_TEMP_REG_MAP_APPLY_ROW(9);
+#endif
+#ifdef TEMP_REG_MAP_ROW_10
+    _RF_TEMP_REG_MAP_APPLY_ROW(10);
+#endif
+#ifdef TEMP_REG_MAP_ROW_11
+    _RF_TEMP_REG_MAP_APPLY_ROW(11);
+#endif
+#ifdef TEMP_REG_MAP_ROW_12
+    _RF_TEMP_REG_MAP_APPLY_ROW(12);
+#endif
+#ifdef TEMP_REG_MAP_ROW_13
+    _RF_TEMP_REG_MAP_APPLY_ROW(13);
+#endif
+#ifdef TEMP_REG_MAP_ROW_14
+    _RF_TEMP_REG_MAP_APPLY_ROW(14);
+#endif
+#ifdef TEMP_REG_MAP_ROW_15
+    _RF_TEMP_REG_MAP_APPLY_ROW(15);
+#endif
+#ifdef TEMP_REG_MAP_ROW_16
+    _RF_TEMP_REG_MAP_APPLY_ROW(16);
+#endif
+#ifdef TEMP_REG_MAP_ROW_17
+    _RF_TEMP_REG_MAP_APPLY_ROW(17);
+#endif
+#ifdef TEMP_REG_MAP_ROW_18
+    _RF_TEMP_REG_MAP_APPLY_ROW(18);
+#endif
+#ifdef TEMP_REG_MAP_ROW_19
+    _RF_TEMP_REG_MAP_APPLY_ROW(19);
+#endif
+#ifdef TEMP_REG_MAP_ROW_20
+    _RF_TEMP_REG_MAP_APPLY_ROW(20);
+#endif
+}
+
+/* BT counterpart of rf_temp_reg_map_apply_overrides(): apply
+ * CFG_TEMP_REG_BT_MAP_ROW_<idx> = c0,c1 single-row overrides to temp_reg_bt_map.
+ * Same golden-fallback role, called from nv_fixzone_apply_temp_reg_map() when
+ * NV has no BT table. RF_BOARD_VER==2 never reaches here: nv_fixzone_apply_temp_reg_map()
+ * is guarded by #if, so this function is not called on that board. */
+#if defined(TEMP_REG_BT_MAP_ROW_0)  \
+ || defined(TEMP_REG_BT_MAP_ROW_1)  \
+ || defined(TEMP_REG_BT_MAP_ROW_2)  \
+ || defined(TEMP_REG_BT_MAP_ROW_3)  \
+ || defined(TEMP_REG_BT_MAP_ROW_4)  \
+ || defined(TEMP_REG_BT_MAP_ROW_5)  \
+ || defined(TEMP_REG_BT_MAP_ROW_6)  \
+ || defined(TEMP_REG_BT_MAP_ROW_7)  \
+ || defined(TEMP_REG_BT_MAP_ROW_8)  \
+ || defined(TEMP_REG_BT_MAP_ROW_9)  \
+ || defined(TEMP_REG_BT_MAP_ROW_10) \
+ || defined(TEMP_REG_BT_MAP_ROW_11) \
+ || defined(TEMP_REG_BT_MAP_ROW_12) \
+ || defined(TEMP_REG_BT_MAP_ROW_13) \
+ || defined(TEMP_REG_BT_MAP_ROW_14) \
+ || defined(TEMP_REG_BT_MAP_ROW_15) \
+ || defined(TEMP_REG_BT_MAP_ROW_16) \
+ || defined(TEMP_REG_BT_MAP_ROW_17) \
+ || defined(TEMP_REG_BT_MAP_ROW_18) \
+ || defined(TEMP_REG_BT_MAP_ROW_19) \
+ || defined(TEMP_REG_BT_MAP_ROW_20)
+#define _RF_TEMP_REG_BT_MAP_APPLY_ROW(N) \
+    do { if (rf_temp_reg_bt_map_set_row((uint8_t)(N), \
+            (int8_t)((const int8_t[]){TEMP_REG_BT_MAP_ROW_##N})[0], \
+            (int8_t)((const int8_t[]){TEMP_REG_BT_MAP_ROW_##N})[1]) != 0) { \
+            RF_LOGW("temp_reg_bt_map row %d override out of range, skipped\n", (N)); \
+        } } while (0)
+#else
+#define _RF_TEMP_REG_BT_MAP_APPLY_ROW(N)  ((void)0)
+#endif
+
+void rf_temp_reg_bt_map_apply_overrides(void)
+{
+#ifdef TEMP_REG_BT_MAP_ROW_0
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(0);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_1
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(1);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_2
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(2);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_3
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(3);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_4
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(4);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_5
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(5);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_6
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(6);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_7
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(7);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_8
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(8);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_9
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(9);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_10
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(10);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_11
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(11);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_12
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(12);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_13
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(13);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_14
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(14);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_15
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(15);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_16
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(16);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_17
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(17);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_18
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(18);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_19
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(19);
+#endif
+#ifdef TEMP_REG_BT_MAP_ROW_20
+    _RF_TEMP_REG_BT_MAP_APPLY_ROW(20);
+#endif
 }
 
 // Calculate bias register values based on temperature and reference
@@ -746,9 +1088,9 @@ void calculate_interpolated_values(int32_t temp, int32_t ref, int32_t *hd, int32
     calculate_bias_values(TEMP_LOW, ref, &hd_l, &ho_l, &ld_l, &lo_l);
     calculate_bias_values(TEMP_HIGH, ref, &hd_h, &ho_h, &ld_h, &lo_h);
 
-    CLOGV("25' - hd:%d, ho:%d, ld:%d, lo:%d\n", hd_n, ho_n, ld_n, lo_n);
-    CLOGV("-40' - hd:%d, ho:%d, ld:%d, lo:%d\n", hd_l, ho_l, ld_l, lo_l);
-    CLOGV("85' - hd:%d, ho:%d, ld:%d, lo:%d\n", hd_h, ho_h, ld_h, lo_h);
+    RF_LOGV("25' - hd:%d, ho:%d, ld:%d, lo:%d\n", hd_n, ho_n, ld_n, lo_n);
+    RF_LOGV("-40' - hd:%d, ho:%d, ld:%d, lo:%d\n", hd_l, ho_l, ld_l, lo_l);
+    RF_LOGV("85' - hd:%d, ho:%d, ld:%d, lo:%d\n", hd_h, ho_h, ld_h, lo_h);
 
     // Perform linear interpolation
     if (temp >= TEMP_NORMAL) {
@@ -776,7 +1118,7 @@ bool rf_por_temp_config(int32_t temp, uint32_t ref)
 {
     bool ret = false;
 #if 1
-    CLOGV("Current die temperature :%d, ref = %d\n", temp, ref);
+    RF_LOGV("Current die temperature :%d, ref = %d\n", temp, ref);
     int32_t hd, ho, ld, lo;
     int32_t last_ld, last_hd;
     IP_RFIF->REG_TX_DAC_LOGIC0.bit.REG_RFDAC_SRC_10U_TRIM_DSSS = temp_reg_map[temp2idx(temp)][0];
@@ -784,13 +1126,13 @@ bool rf_por_temp_config(int32_t temp, uint32_t ref)
     IP_RFIF->REG_TX_REG1.bit.RF_TX_PPA_IN_ATT_RES = temp_reg_map[temp2idx(temp)][1];
 
     if (!ref) {
-        //CLOGW("BIAS REF not programmed in efuse :%d\n", ref);
+        //RF_LOGW("BIAS REF not programmed in efuse :%d\n", ref);
         ref = DEF_BIASL_WF;
     }
 
     calculate_interpolated_values(temp, ref, &hd, &ho, &ld, &lo);
 
-    CLOGV("HD:%d, HO:%d, LD:%d, LO:%d\n", hd, ho, ld, lo);
+    RF_LOGV("HD:%d, HO:%d, LD:%d, LO:%d\n", hd, ho, ld, lo);
     last_ld = IP_RFIF->REG_TX_LOGIC9.bit.REG_RF_TX_PA_BIASL_WF_DSSS;
     last_hd = IP_RFIF->REG_TX_LOGIC9.bit.REG_RF_TX_PA_BIASH_WF_DSSS;
     if (last_ld != ld || last_hd != hd) {
@@ -817,6 +1159,10 @@ bool rf_por_temp_config(int32_t temp)
     bool ret = false;
     int8_t power_offset = 0;
     int8_t tbl_idx = temp2idx(temp);
+    /* Record the temperature compensation applied last time so that the ATE/MFG
+     * path can undo it before re-applying, avoiding accumulation across calls
+     * (the register holds the user-programmed base value + last comp). */
+    static int8_t last_temp_comp = 0;
 
     if (temp >= TEMP_NORMAL + 10) {
         IP_RFIF->REG_TX_DAC_LOGIC0.bit.REG_RFDAC_SRC_10U_TRIM_DSSS = temp_reg_map[tbl_idx][0];
@@ -826,25 +1172,54 @@ bool rf_por_temp_config(int32_t temp)
         IP_RFIF->REG_TX_DAC_LOGIC0.bit.REG_RFDAC_SRC_10U_TRIM_OFDM = temp_reg_map[temp2idx(TEMP_NORMAL)][0];
     }
 
-#if RF_BOARD_VER == 2
-    power_offset = wf_power_offset_reg[RFIF->REG_CTRL0.bit.WF_CHANNEL];
-#endif
     if (wf_power_offset_en)
-        power_offset = wf_power_offset_fake_reg[RFIF->REG_CTRL0.bit.WF_CHANNEL];
-    if (tbl_idx < 7)
-        power_offset -= temp_reg_map[tbl_idx][1]; //(7 - tbl_idx);
+        power_offset = wf_power_offset_reg[RFIF->REG_CTRL0.bit.WF_CHANNEL];
+    #if defined(WIFI_RAM_ATE) || defined(MFG_RAM_TEST) || defined(MFG_RF_TEST)
+    else {
+        /* ATE/MFG: the register holds (user base + last temp comp). Undo the
+         * last comp to recover the user-programmed base before re-applying,
+         * so repeated calls do not accumulate. */
+        power_offset = (int8_t)SIGN(IP_NEW_DFE->REG_TPC_CTRL_COMMON.bit.CFG_TPC_PWR_OFFSET, 6);
+        power_offset += last_temp_comp;
+    }
+    #endif
+
+    power_offset -= temp_reg_map[tbl_idx][1];
+    #if defined(WCN_TYPE_BT)
+    /* BT TX power temperature compensation */
+    IP_RFIF->REG_TX_REG3.bit.RF_TX_ABB_TIA_RFB_BT = temp_reg_bt_map[tbl_idx][0];
+    IP_RFIF->REG_TX_REG0.bit.RF_TX_PPA_BIASL_BT   = temp_reg_bt_map[tbl_idx][1];
+    #endif
     IP_NEW_DFE->REG_TPC_CTRL_COMMON.bit.CFG_TPC_PWR_OFFSET = power_offset;
+    /*power offset changed, dpd remap should be applied again*/
+    if (rf_cali.ops && rf_cali.ops->txdpd_remap_pred)
+        rf_cali.ops->txdpd_remap_pred();
+
+    #if defined(WIFI_RAM_ATE) || defined(MFG_RAM_TEST) || defined(MFG_RF_TEST)
+    /* Record the temp comp actually applied this call, so the next ATE/MFG
+     * call can undo it. Matches the subtraction above. */
+    last_temp_comp = temp_reg_map[tbl_idx][1];
+    #endif
     if (temp < TEMP_LDO_THRESH) {
         IP_RFIF->REG_SX_REG0.bit.RF_SX_LDO_OUT = 5;
     } else {
         IP_RFIF->REG_SX_REG0.bit.RF_SX_LDO_OUT = 4;
     }
-   /* CLOGI("Die temp:%d, idx:%d, power_offset:%d, dac_trim:%d\n",\
+    #if RF_BOARD_VER == 6 //MIDEA module
+    RF_LOGW("Die temp:%d, idx:%d, power_offset:%d, dac_trim:%d\n",\
+        temp,\
+        tbl_idx,\
+        power_offset,\
+        IP_RFIF->REG_TX_DAC_LOGIC0.bit.REG_RFDAC_SRC_10U_TRIM_DSSS
+        );
+    #else
+   /* RF_LOGI("Die temp:%d, idx:%d, power_offset:%d, dac_trim:%d\n",\
         temp,\
         tbl_idx,\
         IP_NEW_DFE->REG_TPC_CTRL_COMMON.bit.CFG_TPC_PWR_OFFSET,\
         IP_RFIF->REG_TX_DAC_LOGIC0.bit.REG_RFDAC_SRC_10U_TRIM_DSSS
         );*/
+    #endif
     return ret;
 }
 
@@ -853,12 +1228,12 @@ void rf_pa_bias_config(uint32_t ref, int32_t temp)
     int32_t hd, ho, ld, lo;
 
     if (!ref) {
-        CLOGW("PA BIAS REF not programmed in efuse :%d\n", ref);
+        RF_LOGW("PA BIAS REF not programmed in efuse :%d\n", ref);
         ref = DEF_BIASL_WF;
     }
-    CLOGV("Die temp:%d, PA bias ref:%d\n", temp, ref);
+    RF_LOGV("Die temp:%d, PA bias ref:%d\n", temp, ref);
     calculate_interpolated_values(temp, ref, &hd, &ho, &ld, &lo);
-    CLOGV("HD:%d, HO:%d, LD:%d, LO:%d\n", hd, ho, ld, lo);
+    RF_LOGV("HD:%d, HO:%d, LD:%d, LO:%d\n", hd, ho, ld, lo);
     IP_RFIF->REG_TX_LOGIC9.bit.REG_RF_TX_PA_BIASL_WF_DSSS = ld;
     IP_RFIF->REG_TX_LOGIC9.bit.REG_RF_TX_PA_BIASL_WF_OFDM = ld;
     IP_RFIF->REG_TX_LOGIC9.bit.REG_RF_TX_PA_BIASH_WF_DSSS = hd;
@@ -892,7 +1267,7 @@ void wf_crm_rcclkforce_setf(uint8_t rcclkforce)
 
 void rf_init()
 {
-    CLOGD("==== rf_init start ==========\n");
+    RF_LOGD("==== rf_init start ==========\n");
     CALI_MEM_START_ADDR = (uint32_t)MEM_DUMP_START_ADDR;
     CALI_MEM_MID_ADDR = (uint32_t)MEM_DUMP_MID_ADDR;
     CALI_MEM_END_ADDR = (uint32_t)MEM_DUMP_END_ADDR;
@@ -901,7 +1276,7 @@ void rf_init()
     CALI_MEM_END_OFFSET = ((uint32_t)MEM_DUMP_END_ADDR & ~0x20000000);
 
     rf_entry.params.version = rf_get_version();
-    rf_por_config(rf_entry.params.version);
+    rf_por_config();
 #if !defined(RF_PPA_GAIN_SCALE_BY_POWER_OFFSET)
     rf_update_ppa_gain();
 #endif
@@ -912,15 +1287,22 @@ void rf_init()
     #if defined(WCN_TYPE_WF) || RFCALI_WF_EN == 1
     //get para from efuse
     ls_get_efuse_para();
-    ls_temp_default_por(); //default 26 temp por
     #endif
     wf_clk_init();
     wf_soc_init();
 
 #if defined(WCN_TYPE_WF)
-    /* update efuse calibrate data */
+    /* update efuse calibrate data; also applies NV/Makefile temp_reg_map
+     * overrides (flash > golden) before the first POR below. */
     nv_fixzone_load_rf_config();
 #endif
+    #if defined(WCN_TYPE_WF) || RFCALI_WF_EN == 1
+    /* First POR runs after nv_fixzone_load_rf_config so the temperature
+     * compensation table already reflects NV (flash) > Makefile (golden)
+     * > compiled default priority; no replay needed. (temp_reg_map has no
+     * efuse source: the table is hardcoded in rf_drv.c.) */
+    ls_temp_default_por(); //default 26 temp por
+    #endif
 #if defined(WCN_TYPE_BT)
     bt_clk_init();
 #endif
@@ -928,10 +1310,10 @@ void rf_init()
 
 void rf_init_bt()
 {
-    CLOGD("==== rf_init bt ==========\n");
+    RF_LOGD("==== rf_init bt ==========\n");
 
     rf_entry.params.version = rf_get_version();
-    rf_por_config(rf_entry.params.version);
+    rf_por_config();
 
     rf_delay_config(CRM_GetCmn_peri_pclkFreq());
 
@@ -955,7 +1337,7 @@ _PM_TEXT_TEXT void rf_set_channel_sx(uint16_t freq)
     RFIF->REG_SX_LOGIC1.bit.REG_RF_SX_DIG_START = 0;
     rf_udelay(10);
     RFIF->REG_SX_LOGIC1.bit.REG_RF_SX_DIG_START = 1;
-    //CLOGD("rf_set_channel_sx=%d intg=%d frac=%d\n", freq, intg, frac);
+    //RF_LOGD("rf_set_channel_sx=%d intg=%d frac=%d\n", freq, intg, frac);
 }
 
 _PM_TEXT_TEXT void rf_set_channel(uint16_t freq)
@@ -968,6 +1350,12 @@ _PM_TEXT_TEXT void rf_set_channel(uint16_t freq)
     RFIF->REG_SX_LOGIC1.bit.RF_SX_DIG_START_FORCE = 0;
 
 #if defined(WCN_TYPE_WF) || RFCALI_WF_EN == 1
+#if CONFIG_PM
+    bool dpd_remap = !rf_pm_suspended;
+#else
+    bool dpd_remap = true;
+#endif
+
     /* Set wf_channel level for PA balun cap */
     /* PA_CAP_SW_0 [2412M, 2435M]
      * PA_CAP_SW_1 [2436M, 2459M]
@@ -977,14 +1365,13 @@ _PM_TEXT_TEXT void rf_set_channel(uint16_t freq)
 #define FREQ_HIGH 2455
     if (freq > FREQ_HIGH) {
         RFIF->REG_CTRL0.bit.WF_CHANNEL = 2;
-        #if RF_BOARD_VER == 2
-        IP_NEW_DFE->REG_TPC_CTRL_COMMON.bit.CFG_TPC_PWR_OFFSET = wf_power_offset_reg[2];
-        #endif
         if (wf_power_offset_en)
-            IP_NEW_DFE->REG_TPC_CTRL_COMMON.bit.CFG_TPC_PWR_OFFSET = wf_power_offset_fake_reg[2];
-        cali->txdpd_remap_pred();
+            IP_NEW_DFE->REG_TPC_CTRL_COMMON.bit.CFG_TPC_PWR_OFFSET = wf_power_offset_reg[2];
+        if (dpd_remap)
+            cali->txdpd_remap_pred();
     #ifdef RF_SELF_CALI_FROM_NV
-        if (nv_tx_pred_table_chan_hig[0][0].re != 0) {
+        if (dpd_remap && nv_tx_pred_table_chan_hig[0][0].re != 0) {
+            ls_dpd_mark_nv(true);
             for (int i = 0; i < DPD_COMP_TABLE_CNT; i++)
                 cali->txdpd_result(dpd_cfg_table[i].pred_lut_idx, (void *)&nv_tx_pred_table_chan_hig[i][0]);
             for (int i = 0; i < DPD_REST_TABLE_CNT; i++) {
@@ -998,14 +1385,13 @@ _PM_TEXT_TEXT void rf_set_channel(uint16_t freq)
     }
     else if (freq > FREQ_LOW) {
         RFIF->REG_CTRL0.bit.WF_CHANNEL = 1;
-        #if RF_BOARD_VER == 2
-        IP_NEW_DFE->REG_TPC_CTRL_COMMON.bit.CFG_TPC_PWR_OFFSET = wf_power_offset_reg[1];
-        #endif
         if (wf_power_offset_en)
-            IP_NEW_DFE->REG_TPC_CTRL_COMMON.bit.CFG_TPC_PWR_OFFSET = wf_power_offset_fake_reg[1];
-        cali->txdpd_remap_pred();
+            IP_NEW_DFE->REG_TPC_CTRL_COMMON.bit.CFG_TPC_PWR_OFFSET = wf_power_offset_reg[1];
+        if (dpd_remap)
+            cali->txdpd_remap_pred();
     #ifdef RF_SELF_CALI_FROM_NV
-        if (nv_tx_pred_table_chan_mid[0][0].re != 0) {
+        if (dpd_remap && nv_tx_pred_table_chan_mid[0][0].re != 0) {
+            ls_dpd_mark_nv(true);
             for (int i = 0; i < DPD_COMP_TABLE_CNT; i++)
                 cali->txdpd_result(dpd_cfg_table[i].pred_lut_idx, (void *)&nv_tx_pred_table_chan_mid[i][0]);
             for (int i = 0; i < DPD_REST_TABLE_CNT; i++) {
@@ -1019,14 +1405,13 @@ _PM_TEXT_TEXT void rf_set_channel(uint16_t freq)
     }
     else {
         RFIF->REG_CTRL0.bit.WF_CHANNEL = 0;
-        #if RF_BOARD_VER == 2
-        IP_NEW_DFE->REG_TPC_CTRL_COMMON.bit.CFG_TPC_PWR_OFFSET = wf_power_offset_reg[0];
-        #endif
         if (wf_power_offset_en)
-            IP_NEW_DFE->REG_TPC_CTRL_COMMON.bit.CFG_TPC_PWR_OFFSET = wf_power_offset_fake_reg[0];
-        cali->txdpd_remap_pred();
+            IP_NEW_DFE->REG_TPC_CTRL_COMMON.bit.CFG_TPC_PWR_OFFSET = wf_power_offset_reg[0];
+        if (dpd_remap)
+            cali->txdpd_remap_pred();
     #ifdef RF_SELF_CALI_FROM_NV
-        if (nv_tx_pred_table_chan_low[0][0].re != 0) {
+        if (dpd_remap && nv_tx_pred_table_chan_low[0][0].re != 0) {
+            ls_dpd_mark_nv(true);
             for (int i = 0; i < DPD_COMP_TABLE_CNT; i++)
                 cali->txdpd_result(dpd_cfg_table[i].pred_lut_idx, (void *)&nv_tx_pred_table_chan_low[i][0]);
             for (int i = 0; i < DPD_REST_TABLE_CNT; i++) {
@@ -1137,7 +1522,7 @@ void rf_sw_reset(void)
     rf_udelay(10);
     RFIF->REG_CTRL0.bit.WF_START = 1;
     rf_udelay(10);
-    //CLOGD("rf_sw_reset done\n");
+    //RF_LOGD("rf_sw_reset done\n");
 }
 
 static int32_t rf_suspend(int32_t rf_mode)
@@ -1158,7 +1543,7 @@ static void rf_update_cal_addr(uint32_t start, uint32_t end)
 {
     if (end < start + MEM_DUMP_LEN)
     {
-         CLOGE("Not enough mem buffer , not update cali addr\n");
+         RF_LOGE("Not enough mem buffer , not update cali addr\n");
          return;
     }
 
@@ -1169,7 +1554,7 @@ static void rf_update_cal_addr(uint32_t start, uint32_t end)
     CALI_MEM_MID_OFFSET = ((uint32_t)CALI_MEM_MID_ADDR & ~0x20000000);
     CALI_MEM_END_OFFSET = ((uint32_t)CALI_MEM_END_ADDR & ~0x20000000);
 
-//    CLOGI("start addr %x, mid addr %x end addr %x start offset %x mid offset %x end offset %x \n",CALI_MEM_START_ADDR,CALI_MEM_MID_ADDR,CALI_MEM_END_ADDR,CALI_MEM_START_OFFSET,CALI_MEM_MID_OFFSET,CALI_MEM_END_OFFSET);
+//    RF_LOGI("start addr %x, mid addr %x end addr %x start offset %x mid offset %x end offset %x \n",CALI_MEM_START_ADDR,CALI_MEM_MID_ADDR,CALI_MEM_END_ADDR,CALI_MEM_START_OFFSET,CALI_MEM_MID_OFFSET,CALI_MEM_END_OFFSET);
 }
 
 RF_OPS rf_ops = {
@@ -1192,6 +1577,7 @@ RF_OPS rf_ops = {
     .calc_temp = ls_calc_temp,
     .temp_rf_por_config = ls_temp_rf_por_config,
     .get_wf_factory_partition_addr = nv_get_wf_mfg_conf_base_addr,
+    .dpd_cali_from_nv = ls_dpd_cali_from_nv,
     #endif
 };
 
@@ -1271,7 +1657,10 @@ _PM_TEXT_TEXT int32_t ls_rf_suspend(int32_t rf_mode, int32_t power_off)
     rf_suspend(rf_mode);
 #if CONFIG_PM
     if (power_off)
+    {
         rf_save_regs();
+        rf_pm_suspended = 1;
+    }
 #endif
     return 0;
 }
@@ -1284,8 +1673,18 @@ _PM_TEXT_TEXT int32_t ls_rf_resume(int32_t rf_mode, int32_t power_off)
         rf_restore_regs();
         wf_clk_init();
     }
+    rf_pm_suspended = 0;
 #endif
     rf_resume(rf_mode);
 
     return 0;
+}
+
+void rf_if_reset(void)
+{
+    RFIF->REG_CTRL0.bit.SW_RST = 1;
+    rf_udelay(10);
+    RFIF->REG_CTRL0.bit.SW_RST = 0;
+    rf_udelay(10);
+    //RF_LOGD("rf_sw_reset done\n");
 }

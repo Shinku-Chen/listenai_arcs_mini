@@ -9,6 +9,7 @@
 #ifndef __LISA_WEBSOCKET__
 #define __LISA_WEBSOCKET__
 
+#include <stdbool.h>
 #include <string.h>
 #include <stdint.h>
 #include "lisa_err.h"
@@ -240,5 +241,17 @@ lisa_ws_err_e lisa_ws_cfg_get(lisa_ws_t *ws, lisa_ws_request_t *req);
  * @return 成功时返回 LISA_WS_OK，失败时返回错误代码
  */
 lisa_ws_err_e lisa_ws_cfg_set(lisa_ws_t *ws, lisa_ws_request_t *req);
+
+/**
+ * @brief 启用或暂停 WebSocket PING/PONG 心跳保活
+ *
+ * 暂停期间不再主动发送 PING 帧，也不累计或触发 PONG 超时断连；
+ * 恢复后重新开始心跳周期计数。
+ *
+ * @param ins WebSocket 实例指针
+ * @param enabled true 表示启用心跳，false 表示暂停心跳
+ * @return 成功时返回 LISA_WS_OK，失败时返回错误代码
+ */
+lisa_ws_err_e lisa_ws_set_heartbeat_enabled(lisa_ws_t *ins, bool enabled);
 
 #endif //__LISA_WEBSOCKET__

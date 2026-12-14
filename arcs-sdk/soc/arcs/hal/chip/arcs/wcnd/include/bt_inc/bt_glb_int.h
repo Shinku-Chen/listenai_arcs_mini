@@ -1,6 +1,9 @@
 #ifndef BT_FOR_INNER_H_
 #define BT_FOR_INNER_H_
 
+#include <stdint.h>
+
+void bt_irq_set_level(uint8_t level);
 
 #if 1
 // disable and enable global interrupt, set MSTATUS->MIE

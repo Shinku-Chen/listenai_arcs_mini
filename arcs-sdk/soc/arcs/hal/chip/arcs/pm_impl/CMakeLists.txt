@@ -7,10 +7,19 @@ if(CONFIG_ARCS_HAL_PM)
     listenai_compile_definitions_ifdef(CONFIG_ARCS_HAL_PM_CLOSE_AP CONFIG_PM_CLOSE_AP=1)
     listenai_compile_definitions_ifdef(CONFIG_ARCS_HAL_PM_KEEP_ALIVE CONFIG_PM_KEEP_ALIVE=1)
     listenai_compile_definitions_ifdef(CONFIG_ARCS_HAL_PM_DEBUG CONFIG_PM_DEBUG=1)
+    listenai_compile_definitions_ifdef(CONFIG_ARCS_HAL_PM_CALENDAR CONFIG_PM_CALENDAR=1)
+
+    target_include_directories(${TARGET_NAME} PRIVATE
+        ${ARCS_HAL_LIB_PATH}/chip/${CHIP}/ipc/include/mrpc
+    )
 
     listenai_library_sources(
         pm_impl.c
         pm.c
+    )
+
+    listenai_library_sources_ifdef(CONFIG_ARCS_HAL_PM_CALENDAR
+        pm_rtc.c
     )
 
     listenai_include_directories(

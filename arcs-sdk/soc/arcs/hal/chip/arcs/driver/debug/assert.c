@@ -39,7 +39,7 @@ __attribute__((optimize("O0"))) void __dbg_assert()
 
     //PTCH(void, __dbg_assert);
 
-    while(__dbg_assert_block_value);
+    __builtin_trap();
 
     enable_GINT();
 

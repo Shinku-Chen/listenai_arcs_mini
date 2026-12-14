@@ -36,6 +36,7 @@
 #define PUSHUP_TTS_PREFETCH_MAX_ATTEMPTS 3
 #define PUSHUP_TTS_PREFETCH_RETRY_MS 500
 #define PUSHUP_TTS_PREFETCH_HTTP_TIMEOUT_MS 8000
+#define VOICE_PLAYER_TTS_HTTP_PREFETCH_START_SIZE (6U * 1024U)
 
 /* ==================== 私有类型与状态 ==================== */
 
@@ -761,6 +762,8 @@ int voice_player_tts_init(void)
 
     voice_msg_sub(VOICE_MSG_CLOUD_TTS_URL, voice_player_tts_msg, NULL);
     voice_msg_sub(VOICE_MSG_CLOUD_PUSHUP_TTS_URL, voice_player_tts_msg, NULL);
+    app_player_set_http_prefetch(tts_player, true);
+    app_player_set_http_prefetch_start_size(tts_player, VOICE_PLAYER_TTS_HTTP_PREFETCH_START_SIZE);
     app_player_register_callback(tts_player, voice_player_tts_event, NULL);
 
     return 0;

@@ -45,17 +45,17 @@ static bool halt_peer_failed;
 #endif
 
 #ifdef CFG_AMP_IPC
-void ipc_set_app_status(uint32_t bit_mask)
+static void ipc_set_app_status(uint32_t bit_mask)
 {
     amp_app_status_set(bit_mask);
 }
 
-uint32_t ipc_get_app_status(uint32_t bit_mask)
+static uint32_t ipc_get_app_status(uint32_t bit_mask)
 {
     return amp_app_status_get(bit_mask);
 }
 
-void ipc_clear_app_status(uint32_t bit_mask)
+static void ipc_clear_app_status(uint32_t bit_mask)
 {
     amp_app_status_clear(bit_mask);
 }
@@ -249,15 +249,7 @@ volatile struct amp_shared_info* ipc_get_shared_info(void)
 
 int32_t ipc_peer_msg_push(uint32_t ep_idx, int32_t len, void *data)
 {
-#if defined(CFG_AMP_IPC_MASTER) && defined(CFG_AMP_IPC_SLAVE)
-#error "Exactly one IPC role must be selected"
-#elif defined(CFG_AMP_IPC_MASTER)
-    return ipc_msg_push_to(IPC_CHAN_MASTER_MSG, IPC_CHAN_SLAVE_MSG, ep_idx, len, data);
-#elif defined(CFG_AMP_IPC_SLAVE)
-    return ipc_msg_push_to(IPC_CHAN_SLAVE_MSG, IPC_CHAN_MASTER_MSG, ep_idx, len, data);
-#else
-#error "CFG_AMP_IPC_MASTER or CFG_AMP_IPC_SLAVE must be defined"
-#endif
+    return ipc_msg_push_to(IPC_CHAN_MSG, IPC_CHAN_MSG, ep_idx, len, data);
 }
 #endif
 
@@ -281,8 +273,8 @@ static void ipc_print_handler(struct ipc_msg_hdr *msg)
     uint32_t len = msg->len;
     const char *buf = (const char *)msg->data;
 
-    if (len >= IPC_MASTER_MSG_BUF_SIZE - sizeof(struct ipc_msg_hdr))
-        len = IPC_MASTER_MSG_BUF_SIZE - sizeof(struct ipc_msg_hdr);
+    if (len >= IPC_LOCAL_RX_MSG_BUF_SIZE - sizeof(struct ipc_msg_hdr))
+        len = IPC_LOCAL_RX_MSG_BUF_SIZE - sizeof(struct ipc_msg_hdr);
 
     if (len)
         ipc_dbg_output_string(buf, len);

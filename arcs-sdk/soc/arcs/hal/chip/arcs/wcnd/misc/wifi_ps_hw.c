@@ -19,11 +19,35 @@
 #include "rf_drv.h"
 #if defined(CONFIG_PM) && (CONFIG_PM)
 #include "pm.h"
+#include "vrtc.h"
 #endif
+#include "PowerManager.h"
+
 
 extern void wifi_pm_dev_ops_register(void *pm_dev_register, void *pm_dev_get_startup_time);
 
 extern void wifi_ps_hw_register(struct wifi_ps_hw_ops *ops);
+extern int32_t wifi_ps_hw_register_ext(const struct wifi_ps_hw_ext *ops,
+                                       uint32_t *accepted_features) __attribute__((weak));
+
+#if defined(CONFIG_PM) && (CONFIG_PM)
+extern bool pm_ls_light_sleep_enabled(void);
+#endif
+
+static void wifi_ps_hw_set_mac_wakup_irq(bool enable)
+{
+    IP_WIFI_CTRL->REG_WIFI_CTRL_DOZE_WAKE_INT.bit.CFG_PLFDOZEWAKEUPCLR = 1;
+    if (enable)
+    {
+        IP_WIFI_CTRL->REG_WIFI_CTRL_DOZE_WAKE_INT.bit.CFG_PLFDOZEWAKEUPEN = 1;
+        IP_WIFI_CTRL->REG_WIFI_CTRL_DOZE_WAKE_INT.bit.CFG_MASKPLFDOZEWAKEUP = 1;
+    }
+    else
+    {
+        IP_WIFI_CTRL->REG_WIFI_CTRL_DOZE_WAKE_INT.bit.CFG_PLFDOZEWAKEUPEN = 0;
+        IP_WIFI_CTRL->REG_WIFI_CTRL_DOZE_WAKE_INT.bit.CFG_MASKPLFDOZEWAKEUP = 0;
+    }
+}
 
 static int32_t wifi_ps_hw_suspend(uint32_t sleep_time, int32_t power_off)
 {
@@ -31,8 +55,7 @@ static int32_t wifi_ps_hw_suspend(uint32_t sleep_time, int32_t power_off)
 
     if (!power_off)
     {
-        IP_WIFI_CTRL->REG_WIFI_CTRL_DOZE_WAKE_INT.bit.CFG_PLFDOZEWAKEUPEN   = 1;
-        IP_WIFI_CTRL->REG_WIFI_CTRL_DOZE_WAKE_INT.bit.CFG_MASKPLFDOZEWAKEUP = 1;
+        wifi_ps_hw_set_mac_wakup_irq(true);
     }
 
     return 0;
@@ -40,6 +63,10 @@ static int32_t wifi_ps_hw_suspend(uint32_t sleep_time, int32_t power_off)
 
 _PM_TEXT_TEXT static int32_t wifi_ps_hw_resume(int32_t power_off)
 {
+#if defined(CONFIG_PM) && (CONFIG_PM)
+    /* This radio sleep has ended, including early GPIO wakes and Wi-Fi off. */
+    vrtc_cancel_wakeup_timer();
+#endif
     ls_rf_resume(RF_MODE_WIFI, power_off);
     if (power_off)
     {
@@ -97,8 +124,25 @@ static void wifi_ps_hw_set_wakeup(uint32_t time)
     IP_AON_CTRL->REG_AON_WF_WAKEUP_TIME.bit.CFG_CORE_RADIOWAKEUPTIME = time;
 }
 
+static void wifi_ps_hw_set_wakeup_timer(uint32_t sleep_time, void (*handler) (int32_t args))
+{
+#if defined(CONFIG_PM) && (CONFIG_PM)
+    uint64_t deadline_us = vrtc_get_time_us() + sleep_time;
+
+    vrtc_set_wakeup_timer(deadline_us, handler, 1U << PMU_WAKEUP_WIFI);
+#endif
+}
+
+#if defined(CONFIG_PM) && (CONFIG_PM)
+static uint32_t wifi_ps_hw_tick_to_us(uint32_t ticks)
+{
+    return vrtc_tick_to_us(ticks);
+}
+#endif
+
 int32_t wifi_ps_hw_init(void)
 {
+    int32_t ret;
     struct wifi_ps_hw_ops ops =
     {
         .suspend = wifi_ps_hw_suspend,
@@ -114,6 +158,34 @@ int32_t wifi_ps_hw_init(void)
 	};
 
     wifi_ps_hw_register(&ops);
+
+    if (wifi_ps_hw_register_ext)
+    {
+        uint32_t accepted_features;
+
+        struct wifi_ps_hw_ext ext_ops = {
+            .size = sizeof(ext_ops),
+            .feature_bits = WIFI_PS_HW_EXT_FEAT_SET_MAC_WAKUP_IRQ
+        #if defined(CONFIG_PM) && (CONFIG_PM)
+                        | WIFI_PS_HW_EXT_FEAT_LS_LIGHT_SLEEP_ENABLED
+                        | WIFI_PS_HW_EXT_FEAT_SET_WAKEUP_TIMER
+                        | WIFI_PS_HW_EXT_FEAT_TICK_TO_US
+        #endif
+             ,
+            .set_mac_wakup_irq = wifi_ps_hw_set_mac_wakup_irq,
+        #if defined(CONFIG_PM) && (CONFIG_PM)
+            .ls_light_sleep_enabled = pm_ls_light_sleep_enabled,
+            .set_wakeup_timer = wifi_ps_hw_set_wakeup_timer,
+            .tick_to_us = wifi_ps_hw_tick_to_us
+        #endif
+        };
+
+        ret = wifi_ps_hw_register_ext(&ext_ops, &accepted_features);
+        if (ret)
+            return ret;
+
+        (void)accepted_features;
+    }
 
 #if defined(CONFIG_PM) && (CONFIG_PM)
     wifi_pm_dev_ops_register(pm_device_register, pm_get_startup_time);

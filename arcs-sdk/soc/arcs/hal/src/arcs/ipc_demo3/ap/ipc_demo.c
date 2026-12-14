@@ -1,5 +1,5 @@
 /*
- * ipc_slave_demo.c
+ * ipc_link_demo.c
  *
  *  Created on: 2025-11-07
  */
@@ -70,7 +70,7 @@ int main(void)
 #endif
     ipc_mem_init();
     ic_lock_init();
-    ipc_master_init();
+    ipc_link_init();
     luna_demo_init();
 
     start_cp(AMP_CP_START_ADDRESS);

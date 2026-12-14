@@ -366,6 +366,28 @@ btos_task_handle btos_get_task_handle();
 
 /**
  ****************************************************************************************
+ * @brief Return the task handle registered for a given btos task id
+ *
+ * @param[in] task_id Task identifier
+ *
+ * @return Task handle, NULL if the task id is invalid or the task was not created
+ ****************************************************************************************
+ */
+btos_task_handle btos_get_task_handle_by_id(btos_task_id task_id);
+
+/**
+ ****************************************************************************************
+ * @brief Return the default (creation-time) priority of a btos task
+ *
+ * @param[in] task_id Task identifier
+ *
+ * @return Default priority, 0 if the task id is invalid
+ ****************************************************************************************
+ */
+btos_prio btos_get_default_priority(btos_task_id task_id);
+
+/**
+ ****************************************************************************************
  * @brief Wait task event
  *
  * @return Status of wait event fuction

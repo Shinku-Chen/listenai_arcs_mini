@@ -236,15 +236,19 @@ static void system_default_exception_handler(unsigned long mcause, unsigned long
 {
     unsigned long mstatus  = __RV_CSR_READ(CSR_MSTATUS);
     unsigned long mstratch = __RV_CSR_READ(CSR_MSCRATCH);
+    unsigned long mepc     = __RV_CSR_READ(CSR_MEPC);
+    unsigned long mdcause  = __RV_CSR_READ(CSR_MDCAUSE);
+    unsigned long mtval    = __RV_CSR_READ(CSR_MTVAL);
+    unsigned long msubm    = __RV_CSR_READ(CSR_MSUBM);
 
     if (pm_exc_dump)
         pm_exc_dump();
 
     /* TODO: Uncomment this if you have implement printf function */
     CLOGD("MCAUSE : 0x%08x", mcause);
-    CLOGD("MDCAUSE: 0x%08x", __RV_CSR_READ(CSR_MDCAUSE));
-    CLOGD("MEPC   : 0x%08x", __RV_CSR_READ(CSR_MEPC));
-    CLOGD("MTVAL  : 0x%08x", __RV_CSR_READ(CSR_MTVAL));
+    CLOGD("MDCAUSE: 0x%08x", mdcause);
+    CLOGD("MEPC   : 0x%08x", mepc);
+    CLOGD("MTVAL  : 0x%08x", mtval);
     CLOGD("MSTATUS: 0x%08x", mstatus);
     CLOGD("HARTID : %u\r\n", (__RV_CSR_READ(CSR_MHARTID) & 0xFF));
     Exception_DumpFrame(sp, PRV_M, mstatus, mstratch);
@@ -255,7 +259,9 @@ static void system_default_exception_handler(unsigned long mcause, unsigned long
     simulation_exit(1);
 #else
 #if CFG_MEMDUMP
-    memdump_process(MDUMP_PATH_FLASH);
+    memdump_process(MDUMP_PATH_FLASH, (uint32_t)mcause, (uint32_t)mepc,
+                    (uint32_t)sp, (uint32_t)mstatus, (uint32_t)msubm,
+                    (uint32_t)mstratch, (uint32_t)mdcause, (uint32_t)mtval);
 #else
     while(1);
 #endif

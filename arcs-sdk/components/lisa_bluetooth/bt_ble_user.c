@@ -300,7 +300,7 @@ void bt_stack_ble_actv_ind(uint8_t actv, uint8_t type, uint8_t actv_id, uint8_t 
         case GAPM_ACTV_TYPE_INIT :
         case GAPM_ACTV_TYPE_PER_SYNC :
         {
-            CLOGD("ble actv :act-type-id:%d-%d-%d,req:%d,sta:0x%x", actv, type, actv_id, resquester, status);
+            CLOGI("ble actv :act-type-id:%d-%d-%d,req:%d,sta:0x%x", actv, type, actv_id, resquester, status);
         }
         break;
         default : break;

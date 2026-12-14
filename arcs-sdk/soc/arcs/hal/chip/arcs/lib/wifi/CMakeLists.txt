@@ -13,16 +13,22 @@ if(CONFIG_WIFI)
         listenai_compile_definitions(CFG_AMP_IPC=1)
     endif()
 
+    # Default: the full library set, SoftAP included.
+    set(WIFI_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/${FLOAT_DIR})
+    set(WIFI_SUPPLICANT_LIBS
+        ${WIFI_LIB_DIR}/libwpa_supplicant_ap.a
+        ${WIFI_LIB_DIR}/libwpa_supplicant_sta.a
+    )
+
     listenai_link_libraries(
-        ${CMAKE_CURRENT_SOURCE_DIR}/${FLOAT_DIR}/libplf.a
-        ${CMAKE_CURRENT_SOURCE_DIR}/${FLOAT_DIR}/libmodule.a
-        ${CMAKE_CURRENT_SOURCE_DIR}/${FLOAT_DIR}/libmoduledp.a
-        ${CMAKE_CURRENT_SOURCE_DIR}/${FLOAT_DIR}/libumac.a
-        ${CMAKE_CURRENT_SOURCE_DIR}/${FLOAT_DIR}/libumacdp.a
-        ${CMAKE_CURRENT_SOURCE_DIR}/${FLOAT_DIR}/liblmac.a
-        ${CMAKE_CURRENT_SOURCE_DIR}/${FLOAT_DIR}/liblmacdp.a
-        ${CMAKE_CURRENT_SOURCE_DIR}/${FLOAT_DIR}/libwpa_supplicant_ap.a
-        ${CMAKE_CURRENT_SOURCE_DIR}/${FLOAT_DIR}/libwpa_supplicant_sta.a
+        ${WIFI_LIB_DIR}/libplf.a
+        ${WIFI_LIB_DIR}/libmodule.a
+        ${WIFI_LIB_DIR}/libmoduledp.a
+        ${WIFI_LIB_DIR}/libumac.a
+        ${WIFI_LIB_DIR}/libumacdp.a
+        ${WIFI_LIB_DIR}/liblmac.a
+        ${WIFI_LIB_DIR}/liblmacdp.a
+        ${WIFI_SUPPLICANT_LIBS}
     )
 endif() # CONFIG_WIFI
 

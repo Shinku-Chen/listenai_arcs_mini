@@ -182,9 +182,9 @@ typedef enum {
 /** indicates this pbuf includes a TCP FIN flag */
 #define PBUF_FLAG_TCP_FIN   0x20U
 
- /** indicates this is a rtos_malloc pbuf*/
-#define PBUF_FLAG_IS_RTOS_MALLOC   0x40U
-#define PBUF_FLAG_IPC              0x80U
+/** indicates this is the first RX packet after a Wi-Fi wakeup */
+#define PBUF_FLAG_WIFI_WAKEUP   0x40U
+#define PBUF_FLAG_IPC           0x80U
 /** Main packet buffer struct */
 struct pbuf {
   /** next pbuf in singly linked pbuf chain */

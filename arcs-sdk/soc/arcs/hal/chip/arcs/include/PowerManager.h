@@ -19,8 +19,8 @@
 
 
 /* Define to prevent recursive inclusion -------------------------------------*/
-#ifndef __CSK_DRIVER_PMU_H
-#define __CSK_DRIVER_PMU_H
+#ifndef __CSK_POWER_MANAGER_H
+#define __CSK_POWER_MANAGER_H
 
 
 #ifdef __cplusplus
@@ -202,12 +202,12 @@ typedef enum _pmu_sleep_trigger {
 
 
 /**
- * @brief Snapshot REG_SYSRST_STATUS into RAM and clear the hardware bits.
+ * @brief Snapshot REG_SYSRST_STATUS into local RAM.
  *
  * Must be called once during SystemInit (after SystemInit_Copy so globals
- * are valid). Subsequent HAL_PMU_GetSysResetCause() calls read the cached
- * snapshot; the hardware register is cleared so the next reset cycle
- * starts from a clean state.
+ * are valid). When CONFIG_ARCS_CLEAR_SYS_RESET_REASON is enabled, the
+ * hardware bits are cleared after the snapshot. AP leaves them intact by
+ * default so CP can read the shared register; CP clears them by default.
  */
 void HAL_PMU_SnapshotResetCause(void);
 
@@ -216,8 +216,8 @@ void HAL_PMU_SnapshotResetCause(void);
  * @brief Get the system reset cause captured at SystemInit.
  *
  * Returns the reset source latched into the SDK snapshot by
- * HAL_PMU_SnapshotResetCause(). The underlying hardware register has
- * already been cleared by then.
+ * HAL_PMU_SnapshotResetCause(). The underlying hardware register is cleared
+ * only when CONFIG_ARCS_CLEAR_SYS_RESET_REASON is enabled.
  *
  * @return The reset source as defined in pmu_rstsrc_t.
  */
@@ -236,12 +236,33 @@ pmu_rstsrc_t HAL_PMU_GetSysResetCause(void);
  */
 uint32_t HAL_PMU_GetSysResetCauseRaw(void);
 
+/**
+ * @brief Get the AON watchdog reset cause captured at system entry.
+ *
+ * This is a companion status for PMU_RST_AON, which is shared by AON
+ * software reset and AON watchdog reset.
+ *
+ * @return Non-zero when the captured AON reset was caused by the watchdog.
+ */
+uint32_t HAL_PMU_GetAonWatchdogResetCause(void);
+
+
+/**
+ * @brief Get the enabled wake-up cause bitmask.
+ *
+ * Only wake-up status bits whose sources are currently enabled are returned.
+ * This filters stale or masked status bits from the latched AON wake-up
+ * interrupt register.
+ *
+ * @return Enabled wake-up sources using the bit positions from pmu_wakeupsrc_t.
+ */
+uint32_t HAL_PMU_GetWakeUpCauseMask(void);
 
 /**
  * @brief Get the wake-up cause.
  *
- * This function checks the PMU wake-up source register and returns the first
- * set wake-up source it finds.
+ * This function checks the enabled PMU wake-up sources and returns the first
+ * set source it finds.
  *
  * @return The wake-up source as defined in pmu_wakeupsrc_t.
  *         Returns PMU_WAKEUP_NONE if no source is found.
@@ -925,4 +946,4 @@ do { \
 }
 #endif
 
-#endif /* __CSK_DRIVER_PMU_H */
+#endif /* __CSK_POWER_MANAGER_H */

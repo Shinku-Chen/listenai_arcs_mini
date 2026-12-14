@@ -159,7 +159,7 @@ struct pbuf* pbuf_alloc(pbuf_layer layer, uint16_t length, pbuf_type type)
     /* set reference count */
     p->ref = 1;
     /* set flags */
-    p->flags = PBUF_FLAG_IS_RTOS_MALLOC;
+    p->flags = 0;
 
     SIMS_DEBUG("pbuf_alloc(length=%d layer=%d) 0x%x\n", length, layer, p);
 

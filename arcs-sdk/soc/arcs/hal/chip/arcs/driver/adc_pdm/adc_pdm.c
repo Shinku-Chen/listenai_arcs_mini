@@ -652,11 +652,14 @@ ADC_PDM_Receive_PiPo(void *adc_pdm_grp, PIPO_IN_BLOCK *blks, uint8_t *blk_cnt_p,
         //    return CSK_DRIVER_ERROR_BUSY;
 
         start_now = rx_flag & ADC_PDM_RX_FLAG_START_NOW;
-        if (!start_now) {
-            ret = adc_disable_rx_channels(adc, bmp);
-            if (ret != CSK_DRIVER_OK)
-                return ret;
-        }
+        /* Rebuild the APC side before installing a fresh PiPo descriptor.
+         * This also clears stale channel ownership left by a gated wake. */
+        ret = ADC_PDM_Abort(adc, bmp);
+        if (ret != CSK_DRIVER_OK && ret != CSK_DRIVER_ERROR_BUSY)
+            return ret;
+        ret = adc_disable_rx_channels(adc, bmp);
+        if (ret != CSK_DRIVER_OK)
+            return ret;
     } // !started
 
     ret = apc_dch_read_pipo(adc->apc_dch, dev_bmp, blks, blk_cnt_p, 0, 0);
@@ -669,8 +672,13 @@ ADC_PDM_Receive_PiPo(void *adc_pdm_grp, PIPO_IN_BLOCK *blks, uint8_t *blk_cnt_p,
         adc->info->status.bit.rx_ovf = 0;
 
         if (start_now) {
-            //enable_adc_pdm(adc, bmp); // enable ADC/PDM module
+            enable_adc_pdm_clk(adc);
+            enable_IRQ(IRQ_APC_VECTOR);
+            enable_IRQ(IRQ_DMAC_GP_VECTOR);
+            enable_adc_pdm(adc, bmp);
             ret = adc_enable_rx_channels(adc, bmp);
+            if (ret == CSK_DRIVER_OK)
+                enable_adc_pdm(adc, bmp);
         }
     }
 

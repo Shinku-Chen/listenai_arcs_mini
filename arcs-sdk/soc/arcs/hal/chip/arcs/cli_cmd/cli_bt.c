@@ -224,7 +224,7 @@ int ble_test_tone_stop(char *params)
 }
 
 
-#if (BLE_EMB_PRESENT)
+#if (BLE_HOST_PRESENT) && !defined(WCN_TYPE_BT_SINGLE) //(BLE_EMB_PRESENT)
 /* BLE Commands */
 int ble_init(char *params)
 {
@@ -656,6 +656,35 @@ int ble_non_signal_end(char *params)
 }
 
 /* Host Commands */
+
+int ble_h_adv_start(char *params)
+{
+    uint8_t mode = 1;
+    const char *keys[] = {"-m"};
+    const char *fmts[] = {"%i"};
+    const uint8_t types[] = {TYPE_UINT8};
+    void *values[] = {&mode};
+    uint8_t result = parse_params(params, keys, types, fmts, values, 1);
+    if (result != CLI_SUCCESS)
+    {
+        return result;
+    }
+    CLOGI("ADVSTART: mode=%d", mode);
+
+    atcmd_hble_adv_start_send(mode);
+    return CLI_SUCCESS;
+}
+
+int ble_h_adv_stop(char *params)
+{
+    CLOGI("ADVSTOP: no params");
+
+    atcmd_hble_adv_stop_send();
+    return CLI_SUCCESS;
+}
+
+#endif
+// bt_h_open / ble_h_close are classic-BT host commands — keep compiled in both_single.
 int bt_h_open(char *params)
 {
     uint8_t mode = 1;
@@ -692,35 +721,7 @@ int ble_h_close(char *params)
     return CLI_SUCCESS;
 }
 
-int ble_h_adv_start(char *params)
-{
-    uint8_t mode = 1;
-    const char *keys[] = {"-m"};
-    const char *fmts[] = {"%i"};
-    const uint8_t types[] = {TYPE_UINT8};
-    void *values[] = {&mode};
-    uint8_t result = parse_params(params, keys, types, fmts, values, 1);
-    if (result != CLI_SUCCESS)
-    {
-        return result;
-    }
-    CLOGI("ADVSTART: mode=%d", mode);
-
-    atcmd_hble_adv_start_send(mode);
-    return CLI_SUCCESS;
-}
-
-int ble_h_adv_stop(char *params)
-{
-    CLOGI("ADVSTOP: no params");
-
-    atcmd_hble_adv_stop_send();
-    return CLI_SUCCESS;
-}
-
-#endif
-
-#if (BT_EMB_PRESENT)
+#if (1) //(BT_EMB_PRESENT)
 /* Classic Bluetooth Commands */
 int bt_inquiry(char *params)
 {
@@ -953,7 +954,7 @@ static const struct cli_cmd cli_bt_commands[] =
     // test tone
     {ble_test_tone_start,   "bletesttonestart",       "testtonestart [-c <channel>] [-p <power>]\r\n : RF test tone start, <channel>: channel, <power>: power, defaults 0\r\n"},
     {ble_test_tone_stop,    "bletesttonestop",        "testtonestop\r\n : RF stop test tone\r\n"},
-    #if (BLE_EMB_PRESENT)
+    #if (BLE_HOST_PRESENT) && !defined(WCN_TYPE_BT_SINGLE) //(BLE_EMB_PRESENT)
     // bt controller
     {ble_init,        "bleinit",              "bleinit [-i <init>]\r\n : BLE init, <init>: 0=disable, 1=enable, default 0\r\n"},
     {ble_name,        "blename",              "blename [-n <name>]\r\n : Set BLE name, <name>: string (max 31 chars), default empty\r\n"},
@@ -1031,12 +1032,14 @@ static const struct cli_cmd cli_bt_commands[] =
                          "                       <infinite_rx_mode>: 1: inifinate rx mode 0: normal rx mode"},
     {ble_non_signal_end, "blenonsignalend",     "blenonsignalend\r\n : End BLE nonsignal test, response: <nb_pkt_recv>\r\n"},
     // bt host
-    {bt_h_open,          "btopen",               "bt open [-m <mode>]\r\n : Bt open, <mode>: mode, default 0\r\n"},
-    {ble_h_close,        "btclose",              "bt close [-m <mode>]\r\n : Bt close, <mode>: mode, default 0\r\n"},
     {ble_h_adv_start,    "blehadvstart",         "blehostadvstart [-m <mode>]\r\n : Host adv start, <mode>: mode, default 0\r\n"},
     {ble_h_adv_stop,     "blehadvstop",          "blehostadvstart\r\n : Host adv stop, response: <status>\r\n"},
-    #endif
-    #if (BT_EMB_PRESENT)
+    #endif // (BLE_HOST_PRESENT) && !defined(WCN_TYPE_BT_SINGLE)
+
+    // bt_h_open / ble_h_close are classic-BT host commands — keep in both_single.
+    {bt_h_open,          "btopen",               "bt open [-m <mode>]\r\n : Bt open, <mode>: mode, default 0\r\n"},
+    {ble_h_close,        "btclose",              "bt close [-m <mode>]\r\n : Bt close, <mode>: mode, default 0\r\n"},
+    #if (1) //(BT_EMB_PRESENT)
     {bt_inquiry,       "btinquiry",           "btinquiry [-l <lap>] [-i <inq_len>] [-n <nb_rsp>]\r\n"
                                                    " : BT inquiry, <lap>: 0x9E8B00-0x9E8B3F (default 0x9E8B33), <inq_len>: 0x01-0x30 (default 8), <nb_rsp>: 0x00-0xFF (default 0)\r\n"
                                                    "Response: +BTINQUIRY:<addr>,<class_of_dev>,<page_scan_req_mode>,<clk_offset>\r\n"},
@@ -1101,7 +1104,7 @@ uint32_t bt_cmd_handler(char* command, int len)
 #ifdef CFG_AMP_IPC
     //hci_event_notify_reg_api(ls_event_post);
 #else
-    hci_event_notify_reg(ls_event_post);
+    //hci_event_notify_reg(ls_event_post);
 #endif
 //#endif
 

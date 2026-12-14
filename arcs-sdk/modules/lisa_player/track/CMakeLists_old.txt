@@ -1,0 +1,33 @@
+cmake_minimum_required(VERSION 3.5.0)
+project(platform_track)
+
+# Build Platform Track
+if(CROSS_PLATFORM_NAME MATCHES "R328-LINUX")
+    file(GLOB_RECURSE PLATFORM_TRACK_SRC "./r328_linux_track.c")
+elseif(CROSS_PLATFORM_NAME MATCHES "R528-LINUX")
+    file(GLOB_RECURSE PLATFORM_TRACK_SRC "./r528_linux_track.c")
+elseif(CROSS_PLATFORM_NAME MATCHES "F1C200-LINUX")
+    file(GLOB_RECURSE PLATFORM_TRACK_SRC "./f1c200_linux_track.c")
+elseif(CROSS_PLATFORM_NAME MATCHES "RK3506-LINUX")
+    file(GLOB_RECURSE PLATFORM_TRACK_SRC "./rk3506_linux_track.c")
+endif()
+
+include_directories(../lisa_porting/include/lisa_os)
+include_directories(../lisa_porting/include/lisa_log)
+include_directories(../schedule/track)
+include_directories(${STAGING_DIR}/usr/include)
+
+link_directories(${STAGING_DIR}/usr/lib)
+
+add_library(
+    ${PROJECT_NAME} STATIC
+    ${PLATFORM_TRACK_SRC}
+)
+
+target_link_libraries(
+    ${PROJECT_NAME}
+    lisa_porting
+    asound
+)
+
+# install(TARGETS ${PROJECT_NAME} ARCHIVE DESTINATION lib)

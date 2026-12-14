@@ -69,6 +69,24 @@ extern void    ld_acl_tx_power_level_set(uint8_t link_id, uint8_t tx_pwr_index);
 #define TX_PPA_GAIN_BT_7_DBM  (7)
 #endif
 
+/// Conversion options of txpwr_cs_get() (same values as the stack's TXPWR_CS_xxx)
+#define BT_RF_TXPWR_CS_LOWER    (0)
+#define BT_RF_TXPWR_CS_HIGHER   (1)
+#define BT_RF_TXPWR_CS_NEAREST  (2)
+
+/// Modulation argument of txpwr_dbm_get() (stack MOD_xxx): 1 = GFSK, 2 = DQPSK, 3 = 8DPSK
+#define BT_RF_MOD_GFSK          (1)
+
+/// EDR average output is below GFSK at the same PPA gain (conducted 2-DH5 vs DH5: ~3 dB)
+#define BT_RF_EDR_BACKOFF_DB    (3)
+
+
+static const int8_t bt_rf_txpwr_tbl[MAX_POWER_LEVEL + 1] =
+{
+    TX_PPA_GAIN_BT_0_DBM, TX_PPA_GAIN_BT_1_DBM, TX_PPA_GAIN_BT_2_DBM, TX_PPA_GAIN_BT_3_DBM,
+    TX_PPA_GAIN_BT_4_DBM, TX_PPA_GAIN_BT_5_DBM, TX_PPA_GAIN_BT_6_DBM, TX_PPA_GAIN_BT_7_DBM
+};
+
 #if 1
 /**
  ****************************************************************************************
@@ -159,7 +177,7 @@ __STATIC void bt_rf_force_agc_enable(bool en)
  * @brief Get TX power in dBm from the index in the control structure
  *
  * @param[in] txpwr_idx  Index of the TX power in the control structure
- * @param[in] modulation Modulation: 1 or 2 or 3 MBPS
+ * @param[in] modulation Modulation: 1 = GFSK, 2 = DQPSK, 3 = 8DPSK
  *
  * @return The TX power in dBm
  *
@@ -167,30 +185,15 @@ __STATIC void bt_rf_force_agc_enable(bool en)
  */
 __STATIC int8_t bt_rf_txpwr_dbm_get(uint8_t txpwr_idx, uint8_t modulation)
 {
-    /* // ble 1M, 2M
-    RFIF_P->REG_TX_LOGIC1.bit.REG_RF_TX_PPA_GAIN_BT_0 = 0;  // -18.4
-    RFIF_P->REG_TX_LOGIC2.bit.REG_RF_TX_PPA_GAIN_BT_1 = 3;  // -10
-    RFIF_P->REG_TX_LOGIC2.bit.REG_RF_TX_PPA_GAIN_BT_2 = 4;  // -6
-    RFIF_P->REG_TX_LOGIC2.bit.REG_RF_TX_PPA_GAIN_BT_3 = 7;  // -2
-    RFIF_P->REG_TX_LOGIC2.bit.REG_RF_TX_PPA_GAIN_BT_4 = 9;  // 1
-    RFIF_P->REG_TX_LOGIC3.bit.REG_RF_TX_PPA_GAIN_BT_5 = 13; // 4
-    RFIF_P->REG_TX_LOGIC3.bit.REG_RF_TX_PPA_GAIN_BT_6 = 18; // 7
-    RFIF_P->REG_TX_LOGIC3.bit.REG_RF_TX_PPA_GAIN_BT_7 = 25; // 10 */
+    uint8_t idx = (txpwr_idx > MAX_POWER_LEVEL) ? MAX_POWER_LEVEL : txpwr_idx;
+    int8_t txpwr_dbm = bt_rf_txpwr_tbl[idx];
 
-
-
-
-    //if tx power config modify, this must be modified
-    int8_t rf_txpwr_table[MAX_POWER_LEVEL+1]= {TX_PPA_GAIN_BT_0_DBM, TX_PPA_GAIN_BT_1_DBM, TX_PPA_GAIN_BT_2_DBM, TX_PPA_GAIN_BT_3_DBM,
-                                               TX_PPA_GAIN_BT_4_DBM, TX_PPA_GAIN_BT_5_DBM, TX_PPA_GAIN_BT_6_DBM, TX_PPA_GAIN_BT_7_DBM};
-
-    if (txpwr_idx > MAX_POWER_LEVEL)
+    if (modulation > BT_RF_MOD_GFSK)
     {
-        return rf_txpwr_table[MAX_POWER_LEVEL];
+        txpwr_dbm -= BT_RF_EDR_BACKOFF_DB;
     }
 
-
-	return rf_txpwr_table[txpwr_idx];
+    return txpwr_dbm;
 }
 
 /**
@@ -315,38 +318,44 @@ __STATIC void bt_rf_txpwr_max_set(uint8_t link_id)
  */
 __STATIC uint8_t bt_rf_txpwr_cs_get (int8_t txpwr_dbm, uint8_t option)
 {
-    uint8_t power_index = 0, index=0;
+    // Highest index not above the request / lowest index not below it; clamped to the
+    // table ends when the request is outside the table
+    uint8_t idx_lower = MIN_POWER_LEVEL;
+    uint8_t idx_higher = MAX_POWER_LEVEL;
+    uint8_t power_index;
+    int idx;
 
-    /* // ble 1M, 2M
-    RFIF_P->REG_TX_LOGIC1.bit.REG_RF_TX_PPA_GAIN_BT_0 = 0;  // -18.4
-    RFIF_P->REG_TX_LOGIC2.bit.REG_RF_TX_PPA_GAIN_BT_1 = 3;  // -10
-    RFIF_P->REG_TX_LOGIC2.bit.REG_RF_TX_PPA_GAIN_BT_2 = 4;  // -6
-    RFIF_P->REG_TX_LOGIC2.bit.REG_RF_TX_PPA_GAIN_BT_3 = 7;  // -2
-    RFIF_P->REG_TX_LOGIC2.bit.REG_RF_TX_PPA_GAIN_BT_4 = 9;  // 1
-    RFIF_P->REG_TX_LOGIC3.bit.REG_RF_TX_PPA_GAIN_BT_5 = 13; // 4
-    RFIF_P->REG_TX_LOGIC3.bit.REG_RF_TX_PPA_GAIN_BT_6 = 18; // 7
-    RFIF_P->REG_TX_LOGIC3.bit.REG_RF_TX_PPA_GAIN_BT_7 = 25; // 10 */
-
-
-    //if tx power config modify, this must be modified
-    int8_t rf_txpwr_table[MAX_POWER_LEVEL+1]= {TX_PPA_GAIN_BT_0_DBM, TX_PPA_GAIN_BT_1_DBM, TX_PPA_GAIN_BT_2_DBM, TX_PPA_GAIN_BT_3_DBM,
-                                               TX_PPA_GAIN_BT_4_DBM, TX_PPA_GAIN_BT_5_DBM, TX_PPA_GAIN_BT_6_DBM, TX_PPA_GAIN_BT_7_DBM};
-
-    if(txpwr_dbm > rf_txpwr_table[MAX_POWER_LEVEL])
+    for (idx = MIN_POWER_LEVEL; idx <= MAX_POWER_LEVEL; idx++)
     {
-        return MAX_POWER_LEVEL; //maxpower is 12dbm
-    }
-    
-    for(index=MIN_POWER_LEVEL; index<MAX_POWER_LEVEL+1; index++)
-    {
-        if(txpwr_dbm <= rf_txpwr_table[index] )
+        if (bt_rf_txpwr_tbl[idx] <= txpwr_dbm)
         {
-           power_index = index;
-           break;
+            idx_lower = idx;
+        }
+    }
+    for (idx = MAX_POWER_LEVEL; idx >= MIN_POWER_LEVEL; idx--)
+    {
+        if (bt_rf_txpwr_tbl[idx] >= txpwr_dbm)
+        {
+            idx_higher = idx;
         }
     }
 
-	return power_index;
+    if (option == BT_RF_TXPWR_CS_LOWER)
+    {
+        power_index = idx_lower;
+    }
+    else if (option == BT_RF_TXPWR_CS_HIGHER)
+    {
+        power_index = idx_higher;
+    }
+    else
+    {
+        // BT_RF_TXPWR_CS_NEAREST, ties resolved to the lower power
+        power_index = ((txpwr_dbm - bt_rf_txpwr_tbl[idx_lower]) <= (bt_rf_txpwr_tbl[idx_higher] - txpwr_dbm))
+                      ? idx_lower : idx_higher;
+    }
+
+    return power_index;
 }
 
 
@@ -389,6 +398,9 @@ uint8_t bt_rf_api_init(struct ble_rf_api *api)
     rf_api_p->txpwr_dec = bt_rf_txpwr_dec;
     rf_api_p->txpwr_inc = bt_rf_txpwr_inc;
     rf_api_p->txpwr_max_set = bt_rf_txpwr_max_set;
+#if (BT_TXPWR_ADAPT_EN)
+    rf_api_p->txpwr_rx_ind = bt_txpwr_adapt_rx_ind;
+#endif
 #endif //CFG_BT
 
     return 0;

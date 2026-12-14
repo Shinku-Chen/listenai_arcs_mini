@@ -1024,3 +1024,19 @@ ls_err_t wifi_calc_pmk(uint8_t ssid[33], uint8_t ssid_len, uint8_t passphrase[65
     return (ls_err_t)resp.hdr.status;
 }
 
+int8_t nv_selfcali_nv_addr_get(uint32_t * addr)
+{
+    mrpc_nv_selfcali_nv_addr_get_req_t req;
+    mrpc_nv_selfcali_nv_addr_get_resp_t resp;
+
+    if (sizeof(mrpc_nv_selfcali_nv_addr_get_req_t) > IPC_MSG_BUFFER_SIZE)
+        return LS_FAIL;
+
+    req.hdr.id = MRPC_MSG_ID_NV_SELFCALI_NV_ADDR_GET;
+    if (mrpc_msg_send(&req, sizeof(mrpc_nv_selfcali_nv_addr_get_req_t), &resp))
+        return LS_FAIL;
+    *addr = resp.addr;
+
+    return (int8_t)resp.hdr.status;
+}
+

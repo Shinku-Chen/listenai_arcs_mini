@@ -63,7 +63,7 @@ uint8_t os_task_init(uint8_t *args)
     ///create bt os task.
     btos_task_create(bt_os_task, BT_OS_TASK_NAME, OS_TASK_ID_BT, BT_OS_TASK_STACK_SIZE, \
                        NULL, BT_OS_TASK_PRIORITY, NULL);
-    #if !defined(CFG_AMP_IPC_SLAVE)
+    #if !defined(CFG_AMP_IPC_WIFI_HOST)
     ///create aud os task.
     btos_task_create(aud_os_task, AUD_OS_TASK_NAME, OS_TASK_ID_AUD, AUD_OS_TASK_STACK_SIZE, \
                        NULL, AUD_OS_TASK_PRIORITY, NULL);

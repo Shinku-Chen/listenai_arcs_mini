@@ -16,7 +16,7 @@ endif
 exclude_dirs=
 
 #files want to build: eg. CSRCS=a.c  CPPSRCS=b.cpp  SSRCS=c.S
-ifneq ($(filter both both_dual, $(strip $(WCN_TYPE))),)
+ifneq ($(filter both both_single both_dual, $(strip $(WCN_TYPE))),)
 CSRCS	= atcmd.c atcmd_wifi.c atcmd_hash.c atcmd_iperf.c atcmd_lwip.c ping.c \
           atcmd_bt.c atcmd_bt_if.c
 else ifeq ($(strip $(WCN_TYPE)), wf)
@@ -30,6 +30,8 @@ ifeq ($(strip $(WCN_TYPE)), both)
 CFLAGS += -DAT_TYPE_WF -DAT_TYPE_BT
 else ifeq ($(strip $(WCN_TYPE)), both_dual)
 CFLAGS += -DAT_TYPE_WF -DAT_TYPE_BT -DAT_TYPE_BT_DUAL
+else ifeq ($(strip $(WCN_TYPE)), both_single)
+CFLAGS += -DAT_TYPE_WF -DAT_TYPE_BT -DAT_TYPE_BT_SINGLE -DWCN_TYPE_BT_SINGLE
 else ifeq ($(strip $(WCN_TYPE)), wf)
 CFLAGS += -DAT_TYPE_WF
 else ifeq ($(strip $(WCN_TYPE)), bt)

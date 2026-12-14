@@ -9,6 +9,8 @@ int32_t flash_if_write(int32_t offset, const void * data, size_t len);
 
 int32_t flash_if_erase(int32_t offset, size_t size);
 
+int32_t flash_if_erase_page(off_t offset, size_t size);
+
 int32_t flash_if_write_protection_set(bool enable);
 
 int flash_if_security_read(off_t offset, void * data, size_t len);

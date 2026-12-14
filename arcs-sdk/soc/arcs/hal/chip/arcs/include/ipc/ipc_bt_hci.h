@@ -60,7 +60,7 @@
 
 /** Timeout (ms) for queue write in handler, avoids silent packet drop */
 #define BT_IPC_QUEUE_WRITE_TIMEOUT  50
-#define BT_IPC_HCI_BUF_SIZE      1060
+#define BT_IPC_HCI_BUF_SIZE         800
 
 /**
  * IPC send retry configuration (inspired by Zephyr CONFIG_BT_HCI_IPC_SEND_RETRY).

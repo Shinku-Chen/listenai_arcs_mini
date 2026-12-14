@@ -1,0 +1,9 @@
+config WIFI_STA_ONLY
+    bool "Use STA-only WiFi libraries"
+    depends on WIFI && WIFI_STA
+    default n
+    help
+        Link the WiFi libraries built for station mode without SoftAP support.
+        Enable this only for products that never provide SoftAP provisioning.
+        The AP API remains available at link time but cannot start an AP at
+        runtime with this library variant.

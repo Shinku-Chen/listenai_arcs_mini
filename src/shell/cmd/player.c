@@ -7,24 +7,19 @@
 #include "app_player.h"
 #include "lisa_mem.h"
 #include "lisa_log.h"
+#include "voice_player_comm.h"
+#include "voice_player_music.h"
 
 #include "evs_utils.h"
 
 #define TAG "shell-player"
 
-static int __cmd_player_status_cb(uint16_t st)
-{
-    // LISA_LOGI(TAG, "main player status: %d", st);
-    printf("main player status: %d\n", st);
-
-    return 0;
-}
-
 static int _handle_cmd_player_play(void *arg)
 {
     char *url = (char *)arg;
     if (url) {
-        app_player_play(PLAYER_T_TONE, url, __cmd_player_status_cb);
+        int ret = voice_player_play_music_url(url);
+        printf("player play url: %s ret=%d\n", url, ret);
         lisa_mem_free(arg);
     }
 
@@ -38,6 +33,10 @@ static int cmd_player_play(int argc, char **argv)
         return -1;
     } else {
         char *url = lisa_mem_alloc(strlen(argv[0]) + 1);
+        if (url == NULL) {
+            printf("player play: out of memory\n");
+            return -1;
+        }
         strcpy(url, argv[0]);
         printf("player play url: %s\n", url);
         if (evs_handler_post_runnable(_handle_cmd_player_play, url) != 0) {
@@ -49,7 +48,9 @@ static int cmd_player_play(int argc, char **argv)
 
 static int _handle_cmd_player_stop()
 {
-    app_player_stop(PLAYER_T_TONE);
+    if (music_player != NULL) {
+        app_player_stop(music_player);
+    }
     return 0;
 }
 
@@ -61,7 +62,9 @@ static int cmd_player_stop(int argc, char **argv)
 
 static int _handle_cmd_player_pause()
 {
-    app_player_pause(PLAYER_T_TONE);
+    if (music_player != NULL) {
+        app_player_pause(music_player);
+    }
     return 0;
 }
 
@@ -73,7 +76,9 @@ static int cmd_player_pause(int argc, char **argv)
 
 static int _handle_cmd_player_resume()
 {
-    app_player_resume_sync(PLAYER_T_TONE);
+    if (music_player != NULL) {
+        app_player_resume(music_player);
+    }
     return 0;
 }
 
@@ -102,10 +107,10 @@ static int cmd_player_setloglev(int argc, char **argv)
 
 static int cmd_player_help(int argc, char **argv);
 static const struct listen_cmd_t g_player_cmds[] = {
-    {"play", cmd_player_play, "player play, ex: listen player play http://***"},
-    {"stop", cmd_player_stop, "player stop, ex: listen player stop"},
-    {"pause", cmd_player_pause, "player pause, ex: listen player pause"},
-    {"resume", cmd_player_resume, "player resume, ex: listen player resume"},
+    {"play", cmd_player_play, "play url, ex: player play https://example.com/test.mp3"},
+    {"stop", cmd_player_stop, "player stop, ex: player stop"},
+    {"pause", cmd_player_pause, "player pause, ex: player pause"},
+    {"resume", cmd_player_resume, "player resume, ex: player resume"},
     {"help", cmd_player_help, NULL},
 };
 

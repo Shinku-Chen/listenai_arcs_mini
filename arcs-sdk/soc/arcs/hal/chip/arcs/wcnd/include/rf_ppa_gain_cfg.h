@@ -5,6 +5,9 @@
 // # RF_BOARD_VER=1 for Taoyun DVT1
 // # RF_BOARD_VER=2 for Taoyun DVT2
 // # RF_BOARD_VER=3 for Haier
+// # RF_BOARD_VER=4 for Aopu module
+// # RF_BOARD_VER=5 for Haixin module
+// # RF_BOARD_VER=6 for MIDEA module
 
 #if RF_BOARD_VER == 1 //Taoyun DVT1
 4, 4, 6, 7, 8, 10, 14, 16, 20, 24, 32, 40, 51, 67, 87, 116, 159, 152, 183

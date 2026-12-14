@@ -1,4 +1,5 @@
 #include <string.h>
+#include "lisa_mem.h"
 #include "ls_event.h"
 #include "ls_wifi_type.h"
 #include "net_al.h"
@@ -43,6 +44,7 @@ static bool s_wifi_standby_power_save = false;
  * path exits Wi-Fi PS before it publishes the interaction event.
  */
 #define SYS_WIFI_STANDBY_LISTEN_INTERVAL 19
+#define SYS_WIFI_PRESCAN_MAX_APS         64U
 
 static mac_manager_t *m_mac_manager = NULL;
 
@@ -324,6 +326,11 @@ static void sys_wifi_start_autoconnect(void)
         return;
     }
 
+    if (!sys_wifi_has_ap()) {
+        LISA_LOGI(TAG, "No saved WiFi AP, skip starting WiFi manager auto connect");
+        return;
+    }
+
     wifi_mgr_autoconn_config_t cnn_cfg = {
         .interval_ms = 1000,
         .max_interval_ms = 5000,
@@ -445,6 +452,9 @@ static void wifi_mgr_connection_cb(wifi_mgr_connection_info_t *connection_info, 
             /*save wifi sta info*/
             memset(connection_info->sta_info->bssid,0,sizeof(connection_info->sta_info->bssid));
             wifi_mgr_storage_save_ap(connection_info->sta_info);
+            if (s_wifi.started && s_wifi.autoconnect_requested && !s_wifi.autoconnect_enabled) {
+                sys_wifi_start_autoconnect();
+            }
             break;
 
         case WIFI_MGR_STA_DISCONNECTED:
@@ -573,9 +583,61 @@ int sys_wifi_stop(void)
     return 0;
 }
 
+/*
+ * 返回值：
+ *   1 - 扫描命中目标 SSID（或扫描异常需要回退直连），命中时通过 out_channel 返回最强信号信道
+ *   0 - 扫描完成且未发现目标 SSID（不兼容隐藏 Wi-Fi，调用方直接按 NO_AP 快速失败）
+ */
+static int sys_wifi_prescan_find_ap(const char *ssid, int *out_channel)
+{
+    wifi_mgr_scan_info_t *aps = NULL;
+    int count;
+    bool found = false;
+    int best_channel = 0;
+    int best_rssi = -128;
+
+    aps = (wifi_mgr_scan_info_t *)lisa_mem_alloc(sizeof(*aps) * SYS_WIFI_PRESCAN_MAX_APS);
+    if (aps == NULL) {
+        LISA_LOGW(TAG, "WiFi pre-scan alloc failed, fallback to direct connect");
+        return 1;
+    }
+
+    count = wifi_mgr_scan_ap(aps, SYS_WIFI_PRESCAN_MAX_APS, false);
+    if (count < 0) {
+        LISA_LOGW(TAG, "WiFi pre-scan failed (%d), fallback to direct connect", count);
+        lisa_mem_free(aps);
+        return 1;
+    }
+
+    for (int i = 0; i < count; i++) {
+        if (strcmp(aps[i].ssid, ssid) == 0) {
+            if (!found || aps[i].rssi > best_rssi) {
+                found = true;
+                best_rssi = aps[i].rssi;
+                best_channel = aps[i].channel;
+            }
+        }
+    }
+
+    lisa_mem_free(aps);
+
+    if (!found) {
+        LISA_LOGW(TAG, "WiFi pre-scan did not find SSID: %s (scanned %d APs)", ssid, count);
+        return 0;
+    }
+
+    LISA_LOGI(TAG, "WiFi pre-scan matched SSID: %s, channel=%d, rssi=%d (scanned %d APs)",
+              ssid, best_channel, best_rssi, count);
+    if (out_channel != NULL) {
+        *out_channel = best_channel;
+    }
+    return 1;
+}
+
 int sys_wifi_connect(const char *ssid, const char *pwd, const char *bssid)
 {
     wifi_mgr_sta_config_t sta_config;
+    int matched_channel = 0;
 
     if (!s_wifi.ready || !s_wifi.started) {
         return -1;
@@ -583,6 +645,15 @@ int sys_wifi_connect(const char *ssid, const char *pwd, const char *bssid)
 
     if (sys_wifi_init_sta_config(&sta_config, ssid, pwd, bssid) != 0) {
         return -1;
+    }
+
+    if (sys_wifi_prescan_find_ap(sta_config.ssid, &matched_channel) == 0) {
+        sys_wifi_set_connect_result(SYS_WIFI_CONNECT_RESULT_FAIL_NO_AP);
+        return -1;
+    }
+
+    if (matched_channel > 0) {
+        sta_config.channel = matched_channel;
     }
 
     return wifi_mgr_sta_connect(&sta_config, false);
@@ -607,6 +678,9 @@ int sys_wifi_save_ap(const char *ssid, const char *pwd, const char *bssid)
     }
 
     ret = wifi_mgr_storage_save_ap(&sta_config);
+    if (ret == 0 && s_wifi.started && s_wifi.autoconnect_requested && !s_wifi.autoconnect_enabled) {
+        sys_wifi_start_autoconnect();
+    }
 
     return ret;
 }
@@ -622,6 +696,7 @@ int sys_wifi_clear_saved_aps(void)
         return 0;
     }
 
+    sys_wifi_stop_autoconnect();
     (void)wifi_mgr_sta_disconnect(true);
 
     do {

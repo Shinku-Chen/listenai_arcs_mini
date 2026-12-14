@@ -41,6 +41,7 @@ void bt_stack_classic_enable_cmp(uint16_t status);
 void bt_stack_classic_conn_ind(uint8_t conidx, uint16_t conhdl, gap_bdaddr_t *peer_addr);
 void bt_stack_classic_disc_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason);
 void bt_stack_classic_bond_ind(uint8_t conidx, uint16_t status);
+void bt_stack_classic_info_ind(uint8_t conidx, uint8_t type, ble_info_data_t *data);
 void bt_stack_classic_discover_ind(gap_bdaddr_t *peer_addr, uint16_t clk_off, int8_t rssi, uint8_t mode, uint32_t cod, struct gap_dev_name *name);
 void hfp_aud_start_ind(uint8_t conidx, uint16_t codec, uint16_t status);
 void hfp_aud_stop_ind(uint8_t conidx, uint16_t conhdl, uint16_t reason);

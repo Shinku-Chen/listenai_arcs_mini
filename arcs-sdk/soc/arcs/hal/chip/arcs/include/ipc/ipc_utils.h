@@ -56,9 +56,6 @@ struct cfg_ind_event
     uint8_t event_data[CFG_IND_EVENT_LEN_MAX];
 };
 
-void ipc_set_app_status(uint32_t bit_mask);
-uint32_t ipc_get_app_status(uint32_t bit_mask);
-void ipc_clear_app_status(uint32_t bit_mask);
 void ipc_halt_by_peer(bool isr);
 int32_t ipc_halt_peer_init(void);
 int32_t ipc_halt_peer_core(void);

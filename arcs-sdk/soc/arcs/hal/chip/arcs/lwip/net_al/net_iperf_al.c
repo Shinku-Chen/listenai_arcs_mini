@@ -265,7 +265,7 @@ static void net_iperf_print_header(const struct net_iperf_settings *iperf_settin
     CLOG("------------------------------------------------------------\n");
     if (iperf_settings->flags.is_server)
     {
-#if defined(CFG_AMP_IPC_TCPIP) && defined(CFG_AMP_IPC_MASTER)
+#ifdef CFG_AMP_IPC_MRPC_SERVER_LWIP
         net_if_t *n = wlif_get_default_if();
 #else
         net_if_t *n = net_if_get(WIFI_VIF_DEFAULT_IDX);
@@ -616,7 +616,8 @@ static err_t net_iperf_tcp_read_client_hdr(struct pbuf *p, struct net_iperf_stre
             IPERF_DBG_LOG("TCP RX: too short packet (%d < %d)\n",
                         p->tot_len, sizeof(struct client_hdr_v1));
             net_iperf_tcp_close(stream, true);
-            pbuf_free(p);
+            /* pbuf 由调用者 net_iperf_tcp_recv_cb 的 end: 标签统一释放，
+             * 此处不可 pbuf_free(p)，否则与 recv_cb 末尾构成 double-free */
             ret = ERR_VAL;
             goto end;
         }
@@ -645,7 +646,8 @@ static err_t net_iperf_tcp_read_client_hdr(struct pbuf *p, struct net_iperf_stre
     {
         IPERF_DBG_LOG("%s %d\n", __func__, __LINE__);
         net_iperf_tcp_close(stream, true);
-        pbuf_free(p);
+        /* pbuf 由调用者 net_iperf_tcp_recv_cb 的 end: 标签统一释放，
+         * 此处不可 pbuf_free(p)，否则与 recv_cb 末尾构成 double-free */
         ret = ERR_VAL;
         goto end;
     }
@@ -654,7 +656,7 @@ static err_t net_iperf_tcp_read_client_hdr(struct pbuf *p, struct net_iperf_stre
     {
         fhost_print(stream->iperf_handle, "Extended Client HDR => require an ACK back to the client");
         net_iperf_tcp_close(stream);
-        pbuf_free(p);
+        /* 即便启用此分支也不可 pbuf_free(p)，理由同上 */
         ret = ERR_VAL;
         goto end;
     }
@@ -704,9 +706,15 @@ static err_t net_iperf_tcp_recv_cb(void * arg, struct tcp_pcb *newpcb,
     {
         if (net_iperf_tcp_read_client_hdr(p, stream) != ERR_OK)
         {
+            /* read_client_hdr 失败路径内部已调用 net_iperf_tcp_close(stream, true)
+             * 关闭连接，此处无需重复 close；pbuf 由 end: 统一释放。
+             * 必须返回 ERR_OK 而非 ERR_VAL：lwip tcp_input 约定 recv 回调只能
+             * 返回 ERR_OK(已接管 pbuf)或 ERR_ABRT(已 tcp_abort)。若返回 ERR_VAL，
+             * lwip 会把 pbuf 存入 pcb->refused_data，随后 tcp_pcb_purge 再次
+             * pbuf_free(refused_data)，与 end: 的释放构成 double-free。与上方
+             * err!=ERR_OK/!active 失败分支(ret=ERR_OK)保持一致。 */
             IPERF_DBG_LOG("%s %d\n", __func__, __LINE__);
-            net_iperf_tcp_close(stream, true);
-            ret = ERR_VAL;
+            ret = ERR_OK;
             goto end;
         }
         net_iperf_init_stats(stream);
@@ -1284,8 +1292,13 @@ static void net_iperf_udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p
      * thus iperf would be mis-triggered and get very low tput
      * It will be better if we can filter these kind of frame out at
      * lower level, but only after we get enough knowledge about it */
+#if LWIP_IPV6
+    if(ip_addr_isbroadcast(ip_current_dest_addr(), ip_current_netif())
+            && addr->u_addr.ip4.addr == ip_current_netif()->gw.u_addr.ip4.addr)
+#else
     if(ip_addr_isbroadcast(ip_current_dest_addr(), ip_current_netif())
             && addr->addr == ip_current_netif()->gw.addr)
+#endif
         goto end;
 
     iperf_current_time(&report->packet_time);
@@ -1300,7 +1313,7 @@ static void net_iperf_udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p
     {
         // First packet of the test, init stats.
         // Cannot just test packetID == 0 as we may miss this packet ...
-#if defined(CFG_AMP_IPC_TCPIP) && defined(CFG_AMP_IPC_MASTER)
+#ifdef CFG_AMP_IPC_MRPC_SERVER_LWIP
         net_if_t *n = wlif_get_default_if();
 #else
         net_if_t *n = net_if_get(WIFI_VIF_DEFAULT_IDX);
@@ -1318,10 +1331,17 @@ static void net_iperf_udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p
         max_report_retry_hit = 0;
 
         net_if_get_ip(n, &ip, NULL, NULL);
+#if LWIP_IPV6
+        CLOG("local %d.%d.%d.%d port %d connected with %d.%d.%d.%d port %d\n",
+                    ip & 0xff, (ip >> 8) & 0xff, (ip >> 16) & 0xff, (ip >> 24) & 0xff,
+                    stream->iperf_settings.port, addr->u_addr.ip4.addr & 0xff, (addr->u_addr.ip4.addr >> 8) & 0xff,
+                    (addr->u_addr.ip4.addr >> 16) & 0xff, (addr->u_addr.ip4.addr >> 24) & 0xff, port);
+#else
         CLOG("local %d.%d.%d.%d port %d connected with %d.%d.%d.%d port %d\n",
                     ip & 0xff, (ip >> 8) & 0xff, (ip >> 16) & 0xff, (ip >> 24) & 0xff,
                     stream->iperf_settings.port, addr->addr & 0xff, (addr->addr >> 8) & 0xff,
                     (addr->addr >> 16) & 0xff, (addr->addr >> 24) & 0xff, port);
+#endif
         net_iperf_init_stats(stream);
     }
 
@@ -1383,7 +1403,7 @@ static err_t net_iperf_pcb_config(void *pcb, struct net_iperf_stream *stream)
 
     if (settings->flags.is_server)
     {
-#if defined(CFG_AMP_IPC_TCPIP) && defined(CFG_AMP_IPC_MASTER)
+#ifdef CFG_AMP_IPC_MRPC_SERVER_LWIP
         net_if_t *n = wlif_get_default_if();
 #else
         net_if_t *n = net_if_get(WIFI_VIF_DEFAULT_IDX);
@@ -1496,12 +1516,20 @@ static void* net_iperf_init(struct net_iperf_stream* stream)
         }
 
         LOCK_TCPIP_CORE();
+#if LWIP_IPV6
+        found = (etharp_find_addr(netif, &rip.u_addr.ip4, &eth_ret, &ip_ret) != -1);
+#else
         found = (etharp_find_addr(netif, &rip, &eth_ret, &ip_ret) != -1);
+#endif
         UNLOCK_TCPIP_CORE();
         while (!found && tries < 3)
         {
             LOCK_TCPIP_CORE();
+#if LWIP_IPV6
+            etharp_request(netif, &rip.u_addr.ip4);
+#else
             etharp_request(netif, &rip);
+#endif
             UNLOCK_TCPIP_CORE();
 
             // It is not possible to use a callback for the ARP reply, set a timeout
@@ -1509,7 +1537,11 @@ static void* net_iperf_init(struct net_iperf_stream* stream)
             tries++;
 
             LOCK_TCPIP_CORE();
+#if LWIP_IPV6
+            found = (etharp_find_addr(netif, &rip.u_addr.ip4, &eth_ret, &ip_ret) != -1);
+#else
             found = (etharp_find_addr(netif, &rip, &eth_ret, &ip_ret) != -1);
+#endif
             UNLOCK_TCPIP_CORE();
         }
         if (!found)

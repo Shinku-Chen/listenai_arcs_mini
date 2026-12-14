@@ -8,3 +8,13 @@ menuconfig BT_DUAL
     select BLE_PROFILE_DISS
     help
         Enable BT Dual(BLE + Bluetooth Classic) support
+
+config BT_DUAL_SRAM_TEXT
+    bool "Place BT dual timing-sensitive code in SRAM"
+    depends on BT_DUAL && BT_AUDIO
+    default n
+    help
+        Place the latency-sensitive BT dual scheduler/ISR sections in
+        SRAM_TEXT.
+        This improves timing stability when WiFi and Bluetooth audio run
+        concurrently, at the cost of additional SRAM usage.

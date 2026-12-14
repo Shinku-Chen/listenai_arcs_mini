@@ -13,12 +13,7 @@
 #include "ic_lock.h"
 #include "ipc_shared.h"
 #include "systick.h"
-
-#if defined(CFG_AMP_IPC_SLAVE)
-#include "ipc_slave.h"
-#elif defined(CFG_AMP_IPC_MASTER)
-#include "ipc_master.h"
-#endif
+#include "ipc_link.h"
 
 static bool s_ipc_auto_inited;
 
@@ -29,18 +24,12 @@ __attribute__((weak)) void ipc_auto_init_failure_handler(int error)
     (void)error;
 }
 
-#if defined(CFG_AMP_IPC_MASTER)
+#if !CONFIG_ARCS_AP_CORE
 static int ipc_wait_for_shared_memory(void)
 {
-    int ret = IPC_ERR_NOT_READY;
-
     for (uint32_t elapsed_ms = 0; elapsed_ms < IPC_SHARED_READY_TIMEOUT_MS; elapsed_ms++) {
-        ret = ipc_mem_validate();
-        if (ret == IPC_ERR_OK) {
+        if (ipc_shared_layout_check() == 0) {
             return IPC_ERR_OK;
-        }
-        if (ret != IPC_ERR_NOT_READY) {
-            return ret;
         }
         SysTick_Delay_Ms(1);
     }
@@ -62,14 +51,12 @@ static int ipc_auto_init(void)
 #endif
     ic_lock_init();
 
-#if defined(CFG_AMP_IPC_SLAVE)
-    ret = ipc_slave_init();
-#elif defined(CFG_AMP_IPC_MASTER)
+#if !CONFIG_ARCS_AP_CORE
     ret = ipc_wait_for_shared_memory();
-    if (ret == 0) {
-        ret = ipc_master_init();
-    }
 #endif
+    if (ret == 0) {
+        ret = ipc_link_init();
+    }
 
     if (ret == 0) {
         s_ipc_auto_inited = true;

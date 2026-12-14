@@ -518,6 +518,44 @@ _EXT_RAM int flash_read_jedec_id(FLASH_DEV *dev, uint32_t *jedec_id)
     return ret;
 }
 
+_EXT_RAM int flash_read_sfdp(FLASH_DEV *dev, uint32_t addr, void *data, size_t len)
+{
+    int ret;
+    /* spib_rx_data() drains the FIFO a 32-bit word at a time, so the
+     * destination must be word aligned and word sized. Stage it here and hand
+     * the caller an arbitrary length/alignment. */
+    unsigned int words[FLASH_SFDP_READ_MAX / sizeof(unsigned int)];
+    unsigned int bytes;
+    /* spirom_cmd_send() ends with an unconditional "*Retdata = data", so this
+     * must not be NULL -- passing NULL stores to address 0 and traps. (The
+     * SFDP calls in platform.c do pass NULL; they only get away with it
+     * because they run before the PMP is armed.) */
+    unsigned int retdata = 0;
+
+    if(dev == NULL || data == NULL || len == 0 || len > FLASH_SFDP_READ_MAX) {
+        return -1;
+    }
+    bytes = ((unsigned int)len + sizeof(unsigned int) - 1) &
+            ~(unsigned int)(sizeof(unsigned int) - 1);
+
+    if(RUN_WITHOUT_INT == dev->run_mod) {
+        FLASH_DRIVER_PROTECT();
+    }
+
+    /* RDSFDP (0x5A): 24-bit address + 1 dummy byte, then data. */
+    ret = spirom_cmd_send(dev, SPIROM_CMD_READ_SFDP, addr, bytes, words, &retdata);
+
+    if(RUN_WITHOUT_INT == dev->run_mod) {
+        FLASH_DRIVER_UNPROTECT();
+    }
+
+    if(ret == 0) {
+        memcpy(data, words, len);
+    }
+
+    return ret;
+}
+
 #ifdef CONFIG_DUAL_FLASH
 _EXT_RAM int flash_read_jedec_id_by_idx(FLASH_DEV *dev, uint32_t *jedec_id, uint8_t idx)
 {

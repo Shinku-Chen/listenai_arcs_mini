@@ -111,7 +111,7 @@ IPC_FUNC_ATTR int32_t ipc_queue_rx_free(struct ipc_queue *q, uint16_t desc_idx)
     }
     else
     {
-        ipc_err("Invalid desc idx:%d\n", desc_idx);
+        ipc_trace(IPC_LOG_ERR, "Invalid desc idx:%d\n", desc_idx);
         return -1;
     }
 }
@@ -125,7 +125,7 @@ IPC_FUNC_ATTR int32_t ipc_queue_tx(struct ipc_queue *q, uint16_t desc_idx)
     }
     else
     {
-        ipc_err("Invalid desc idx:%d\n", desc_idx);
+        ipc_trace(IPC_LOG_ERR, "Invalid desc idx:%d\n", desc_idx);
         return -1;
     }
 }
@@ -185,7 +185,7 @@ void ipc_queue_ring_init(volatile struct vring_hdr *vring, volatile void *buf, i
 
     if ((item_num < 2) || (item_num & (item_num - 1)))
     {
-        ipc_err("IPC: invalid param");
+        ipc_trace(IPC_LOG_ERR, "IPC: invalid param");
         return;
     }
     desc  = (struct vring_desc*)(vring + 1);

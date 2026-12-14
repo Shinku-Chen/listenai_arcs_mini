@@ -31,7 +31,7 @@ CFLAGS += -I $(TOPDIR)/chip/${CHIP}/cli_cmd \
 		 -I $(TOPDIR)/chip/${CHIP}/include/ipc \
 		 -I $(TOPDIR)/chip/${CHIP}/ipc/ipc_core \
 		 -I $(TOPDIR)/chip/$(CHIP)/ipc/ipc_utils \
-		 -I $(TOPDIR)/chip/${CHIP}/ipc/ipc_slave \
+		 -I $(TOPDIR)/chip/${CHIP}/ipc \
 		 -I $(TOPDIR)/chip/${CHIP}/ic_lock
 
 
@@ -182,8 +182,8 @@ export CFG_AMP_IPC_FLASH_AGENT
 CFG_AMP_IPC_HALT_PEER_CORE = 1
 export CFG_AMP_IPC_HALT_PEER_CORE
 
-CFG_AMP_IPC_SLAVE := 1
-export CFG_AMP_IPC_SLAVE
+CFG_AMP_IPC_WIFI_HOST := 1
+export CFG_AMP_IPC_WIFI_HOST
 
 CFG_AMP_IPC_MRPC_SERVER := 1
 CFG_AMP_IPC_MRPC_SERVER_FLASH_IF := 1

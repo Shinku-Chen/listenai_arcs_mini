@@ -6,6 +6,7 @@
 #include "lsc_errno.h"
 #include "lisa_log.h"
 #include "lisa_thread.h"
+#include "lisa_time.h"
 
 #include "lsc_session_voice.h"
 #include "lsc_stream_text_thread.h"
@@ -349,17 +350,30 @@ static void voice_cloud_wakeup_tone_completed(void *unused, uint32_t msg_id,
     taskEXIT_CRITICAL();
 }
 
+typedef struct {
+    uint32_t generation;
+    const char *reason;
+    int detail;
+    uint32_t fifo_used;
+    uint32_t last_send_ms;
+} voice_audio_fail_info_t;
+
+static volatile uint32_t g_last_audio_send_ms = 0;
+
 static void voice_audio_failure_notify(void *data, uint32_t len)
 {
-    uint32_t generation;
-    if (len != sizeof(generation)) return;
-    memcpy(&generation, data, sizeof(generation));
+    voice_audio_fail_info_t info;
+    if (len != sizeof(info)) return;
+    memcpy(&info, data, sizeof(info));
     taskENTER_CRITICAL();
-    bool current = generation == g_audio_generation && g_audio_failed;
+    bool current = info.generation == g_audio_generation && g_audio_failed;
     taskEXIT_CRITICAL();
     if (!current) return;
 
-    LOGW("audio uplink failed: stop session and announce unstable network");
+    LOGW("audio uplink failed: reason=%s detail=%d fifo=%u/%u last_send=%u ms -> stop session and announce unstable network",
+         info.reason ? info.reason : "unknown", info.detail,
+         (unsigned)info.fifo_used, (unsigned)VOICE_AUDIO_FIFO_CAPACITY,
+         (unsigned)info.last_send_ms);
     voice_msg_pub(VOICE_MSG_CLOUD_SESSION_FINISHED, NULL, 0);
     voice_player_tone_stop();
     voice_player_play_prompt_tone_url(app_tone_get_url(TONE_ID_65));
@@ -381,15 +395,25 @@ static bool voice_audio_fail_locked(uint32_t generation)
     return true;
 }
 
-static void voice_audio_fail(uint32_t generation)
+static void voice_audio_fail(uint32_t generation, const char *reason, int detail)
 {
+    voice_audio_fail_info_t info = {
+        .generation = generation,
+        .reason = reason,
+        .detail = detail,
+        .fifo_used = 0,
+        .last_send_ms = g_last_audio_send_ms,
+    };
     taskENTER_CRITICAL();
+    info.fifo_used = (uint32_t)g_record_fifo.used;
     bool notify = voice_audio_fail_locked(generation);
     taskEXIT_CRITICAL();
-    if (notify && voice_invoke(voice_audio_failure_notify, &generation, sizeof(generation)) != 0) {
+    if (notify && voice_invoke(voice_audio_failure_notify, &info, sizeof(info)) != 0) {
         LOGE("failed to queue audio uplink failure notification");
     }
 }
+
+#define VOICE_AUDIO_START_TIMEOUT_MS 3000
 
 static void voice_audio_start_timeout(TimerHandle_t timer)
 {
@@ -397,13 +421,13 @@ static void voice_audio_start_timeout(TimerHandle_t timer)
     taskENTER_CRITICAL();
     uint32_t generation = g_audio_generation;
     bool expired = g_voice_session_active && !g_wait_wakeup_tone && !g_cloud_started &&
-                   (xTaskGetTickCount() - g_audio_start_tick) >= pdMS_TO_TICKS(1000);
+                   (xTaskGetTickCount() - g_audio_start_tick) >= pdMS_TO_TICKS(VOICE_AUDIO_START_TIMEOUT_MS);
     /* 上传任务可能尚未处理已经到达的云端应答。 */
     if (expired && g_transport_generation == generation && session_voice_is_started()) {
         expired = false;
     }
     taskEXIT_CRITICAL();
-    if (expired) voice_audio_fail(generation);
+    if (expired) voice_audio_fail(generation, "start_timeout", VOICE_AUDIO_START_TIMEOUT_MS);
 }
 
 /* 深拷贝并持有唤醒词，避免引用调用方栈或 KV 存储中已经释放的内存。 */
@@ -1305,7 +1329,9 @@ static void voice_event_cb(session_voice_event_e evt, void *data, uint32_t size,
         break;
     }
     case SESSION_VOICE_ERR:
-        if (g_transport_generation == g_audio_generation) voice_audio_fail(g_audio_generation);
+        if (g_transport_generation == g_audio_generation) {
+            voice_audio_fail(g_audio_generation, "session_voice_err", (int)evt);
+        }
         break;
     case SESSION_VOICE_TTS:
         voice_msg_pub(VOICE_MSG_CLOUD_TTS_URL, (char *)data, size);
@@ -1429,7 +1455,7 @@ static void voice_audio_send_task(void *pvParameters)
                 taskEXIT_CRITICAL();
             }
             lisa_mem_free(request);
-            if (ret != 0) voice_audio_fail(generation);
+            if (ret != 0) voice_audio_fail(generation, "session_start_fail", ret);
             continue;
         }
 
@@ -1453,7 +1479,8 @@ static void voice_audio_send_task(void *pvParameters)
 
         if (announce_started) voice_msg_pub(VOICE_MSG_CLOUD_SESSION_STARTED, NULL, 0);
         if (end) {
-            if (session_voice_end_audio() != 0) voice_audio_fail(generation);
+            int end_ret = session_voice_end_audio();
+            if (end_ret != 0) voice_audio_fail(generation, "session_end_fail", end_ret);
             continue;
         }
         if (!received) {
@@ -1474,7 +1501,15 @@ static void voice_audio_send_task(void *pvParameters)
         taskEXIT_CRITICAL();
         if (!valid) continue;
         if (ret == 0 && encoded_len > 0 && (size_t)encoded_len * 2 <= sizeof(ico)) {
+            uint32_t send_start_ms = lisa_os_get_tick_ms();
             ret = session_voice_send_audio_sync(ico, (uint32_t)encoded_len * 2);
+            uint32_t send_cost_ms = (uint32_t)(lisa_os_get_tick_ms() - send_start_ms);
+            g_last_audio_send_ms = send_cost_ms;
+            if (send_cost_ms >= 200U) {
+                LOGW("slow audio uplink send: cost=%u ms, ret=%d, fifo=%u/%u",
+                     (unsigned)send_cost_ms, ret, (unsigned)g_record_fifo.used,
+                     (unsigned)VOICE_AUDIO_FIFO_CAPACITY);
+            }
         } else {
             ret = -1;
         }
@@ -1485,11 +1520,12 @@ static void voice_audio_send_task(void *pvParameters)
             continue;
         }
         taskENTER_CRITICAL();
-        valid = generation == g_audio_generation && epoch == g_record_fifo.epoch;
-        if (ret == 0 && valid) voice_audio_fifo_commit(&g_record_fifo, epoch, received);
+        bool session_valid = generation == g_audio_generation && g_voice_session_active && !g_audio_failed;
+        bool frame_valid = session_valid && epoch == g_record_fifo.epoch;
+        if (ret == 0 && frame_valid) voice_audio_fifo_commit(&g_record_fifo, epoch, received);
         taskEXIT_CRITICAL();
         /* WebSocket 写入失败或仅部分写入时，不能直接重发，以免产生重复数据。 */
-        if (ret != 0 && valid) voice_audio_fail(generation);
+        if (ret != 0 && session_valid) voice_audio_fail(generation, "ws_audio_send_fail", ret);
     }
 }
 
@@ -1894,21 +1930,15 @@ int voice_cloud_report_reply_interrupted(uint32_t playback_position_ms)
 int voice_cloud_chat_send_audio(uint8_t *data, int len)
 {
     if (!cloud_init_done || !data || len <= 0 || (len & 1)) return -1;
-    bool overflow = false;
-    uint32_t generation = 0;
     taskENTER_CRITICAL();
     /* 单工和半双工在录音入口丢弃应答语期间的音频，
-     * 避免将其缓存并在应答语结束后上传。 */
+     * 避免将其缓存并在应答语结束后上传；
+     * 正常写满 500 ms 时由 voice_audio_fifo_write 滚动覆盖最旧数据，
+     * 始终保留最新 500 ms 预录，不再误判为网络不稳定。 */
     if (pcm_send_en && g_voice_session_active && !g_wait_wakeup_tone) {
-        if ((size_t)len > VOICE_AUDIO_FIFO_CAPACITY - g_record_fifo.used) {
-            overflow = true;
-            generation = g_audio_generation;
-        } else {
-            (void)voice_audio_fifo_write(&g_record_fifo, data, (size_t)len);
-        }
+        (void)voice_audio_fifo_write(&g_record_fifo, data, (size_t)len);
     }
     taskEXIT_CRITICAL();
-    if (overflow) voice_audio_fail(generation);
     return 0;
 }
 
@@ -2053,4 +2083,9 @@ int voice_cloud_tts_cancel(void)
 {
     g_tts_text_cancelled = true;
     return session_text_cancel();
+}
+
+int voice_cloud_set_ws_heartbeat_enabled(bool enabled)
+{
+    return lsc_set_ws_heartbeat_enabled(enabled) == LSC_OK ? 0 : -1;
 }

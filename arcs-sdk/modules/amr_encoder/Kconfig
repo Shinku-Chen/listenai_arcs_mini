@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+
+menu "AMR encoder"
+
+config SDK_MODULE_AMR_ENCODER
+	bool "Enable AMR-NB encoder"
+	select LISA_OS
+	help
+	  Enable standalone AMR-NB encoding for 8 kHz mono 16-bit PCM.
+
+endmenu

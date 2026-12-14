@@ -196,6 +196,19 @@ static void crypto_aes_process(CRYPTO_RESOURCES *crypto, const uint32_t * p_sour
         crypto->aes_reg->REG_AES_MSG_CFG.bit.AES_MSG_BEGIN = 0;
     }
 
+    /* Program the DMA segment length, not the original request length.
+     * The remaining partial block is sent by crypto_aes_continue(). Using
+     * the full length here ends GCM early and advances the IRQ pointers
+     * past that tail, then processes it again (and may overrun the buffer).
+     * AAD uses FIFO and keeps its original byte count. */
+    if(!aad_proc_flag && num_bytes >= CRYPTO_AES_BLOCK_SIZE &&
+            num_bytes % CRYPTO_AES_BLOCK_SIZE)
+    {
+        crypto->aes_info->last_len = num_bytes % CRYPTO_AES_BLOCK_SIZE;
+        num_bytes -= crypto->aes_info->last_len;
+        out_length = num_bytes;
+    }
+
     if(out_length + crypto->aes_info->done_len >=
             crypto->aes_reg->REG_AES_MSG_TOTAL_BYTES.bit.TOTAL_BYTES)
         crypto->aes_reg->REG_AES_MSG_CFG.bit.AES_MSG_END = 1;
@@ -216,11 +229,6 @@ static void crypto_aes_process(CRYPTO_RESOURCES *crypto, const uint32_t * p_sour
     }
     else
     {
-        if(num_bytes % CRYPTO_AES_BLOCK_SIZE)
-        {
-            crypto->aes_info->last_len = num_bytes % CRYPTO_AES_BLOCK_SIZE;
-            num_bytes = num_bytes - crypto->aes_info->last_len;
-        }
         crypto_config_dma(crypto, p_source, num_bytes, p_dest);
     }
 

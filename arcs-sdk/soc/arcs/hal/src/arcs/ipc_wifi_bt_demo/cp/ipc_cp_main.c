@@ -8,8 +8,8 @@
 #include "log_print.h"
 #include "shell_def.h"
 #include "ipc.h"
-#include "ipc_master_wifi.h"
-#include "ipc_master_bt.h"
+#include "ipc_wifi_mac.h"
+#include "ipc_bt_ctrl.h"
 #include "ls_wifi_type.h"
 #include "wifi_api.h"
 #include "ls_event.h"
@@ -49,7 +49,7 @@ extern os_task_cb_t *aud_pro_if_get_cb(void);
 extern void aud_pro_os_init(os_task_cb_t *cb);
 typedef int32_t (*hci_ipc_send_t)(const uint8_t *buf, uint16_t len);
 extern void hci_ipc_register(hci_ipc_send_t c2h, hci_ipc_send_t h2c);
-extern int32_t ipc_master_bt_h2c_send(const uint8_t *data, uint16_t len);
+extern int32_t ipc_bt_ctrl_h2c_send(const uint8_t *data, uint16_t len);
 extern uint8_t bt_send_schedule_notify(void);
 
 void bt_disable_GINT()
@@ -295,7 +295,7 @@ int bt_demo_init(void)
 static void app_init_task(void *pvParameters)
 {
     CLOGD("Done");
-#ifdef CFG_AMP_IPC_WIFI_CHAN
+#ifdef CFG_AMP_IPC_WIFI_MAC
     wlif_start();
 #endif
 
@@ -325,7 +325,7 @@ static void app_init_task(void *pvParameters)
  */
 int main(void)
 {
-    struct ipc_master_wifi_ops ipc_wifi_ops = {
+    struct ipc_wifi_mac_ops ipc_wifi_ops = {
             .tx_data_cfm = wlif_tx_cfm,
             .rx_data = wlif_rx_buf_forward,
     };
@@ -335,10 +335,10 @@ int main(void)
     CLOGI("cp main");
 
     ic_lock_init();
-    ipc_master_init();
-    ipc_master_wifi_init(&ipc_wifi_ops);
-    ipc_master_bt_init();
-    hci_ipc_register(NULL, ipc_master_bt_h2c_send);
+    ipc_link_init();
+    ipc_wifi_mac_init(&ipc_wifi_ops);
+    ipc_bt_ctrl_init();
+    hci_ipc_register(NULL, ipc_bt_ctrl_h2c_send);
 #if CFG_NVS
     CLOGD("Init NVS");
     arcs_nvs_init();

@@ -58,4 +58,6 @@ ls_err_t btos_free_api(out void **ptr);
 
 ls_err_t lsip_reset_api(void);
 
+ls_err_t bt_set_task_priority_api(btos_task_id task_id, btos_prio priority);
+
 END

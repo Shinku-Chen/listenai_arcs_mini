@@ -1,3 +1,20 @@
+config WIFI_BT_COEX_CODE_RELOCATE
+    bool "Relocate selected WiFi/BT coexistence code to SRAM/PSRAM"
+    depends on WIFI && BLE
+    default n
+    help
+        Apply section-level memory placement to selected WiFi/BT coexistence
+        code and its policy table. Place coex_bt2wifi_event_handler in PSRAM;
+        place the remaining selected timing helpers in SRAM and the policy
+        table in SRAM read-only data. Each group is enabled only when its
+        WiFi, BLE or classic-BT provider is linked.
+
+        Replaces WIFI_BT_COEX_SRAM_TEXT; update application configurations
+        to use this option. Memory usage depends on the linked sections;
+        check the final map against both SRAM and PSRAM budgets.
+
 rsource "wifi/Kconfig"
+rsource "wifi_sta/Kconfig"
 rsource "ble/Kconfig"
 rsource "bt_dual/Kconfig"
+rsource "bt_single/Kconfig"

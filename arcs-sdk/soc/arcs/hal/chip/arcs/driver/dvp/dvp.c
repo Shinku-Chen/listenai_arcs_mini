@@ -501,6 +501,37 @@ int32_t DVP_Uninitialize(void *pDvpDev)
 
 
 /**
+ * @brief Resize a ready, stopped DVP receiver without resetting its clock domain.
+ * @param pDvpDev A pointer to the DVP device structure.
+ * @param width Frame width: a multiple of 8 for YUV422, otherwise 16.
+ * @param height Nonzero frame height in lines.
+ * @return CSK_DRIVER_OK on success, CSK_DRIVER_ERROR_BUSY unless ready, or
+ *         CSK_DRIVER_ERROR_PARAMETER for invalid dimensions or device.
+ */
+/* Resize only a stopped receiver. Preserve sensor MCLK, polarity and format;
+ * unlike Initialize, this does not reset the DVP clock/output domain. */
+int32_t DVP_SetFrameSize(void *pDvpDev, uint16_t width, uint16_t height)
+{
+    DVP_DEV *dvp_dev = safe_dvp_dev(pDvpDev);
+    if (!dvp_dev || !width || !height) return CSK_DRIVER_ERROR_PARAMETER;
+    if (dvp_dev->State != DVP_STATE_READY) return CSK_DRIVER_ERROR_BUSY;
+    unsigned alignment = 16U;
+    switch (dvp_dev->Init.InputFormat) {
+    case DVP_INPUT_FORM_YUV422_Y0CBY1CR:
+    case DVP_INPUT_FORM_YUV422_CBY0CRY1:
+    case DVP_INPUT_FORM_YUV422_Y0CRY1CB:
+    case DVP_INPUT_FORM_YUV422_CRY0CBY1: alignment = 8U; break;
+    default: break;
+    }
+    if (width % alignment) return CSK_DRIVER_ERROR_PARAMETER;
+    dvp_dev->Instance->REG_F_HOR.all = width;
+    dvp_dev->Instance->REG_F_VER.all = height;
+    dvp_dev->Init.FrameWidth = width;
+    dvp_dev->Init.FrameHeight = height;
+    return CSK_DRIVER_OK;
+}
+
+/**
  * @brief Start the DVP to capture video frames.
  *
  * @param pDvpDev A pointer to the DVP device structure.

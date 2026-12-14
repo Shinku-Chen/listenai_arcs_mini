@@ -1,43 +1,7 @@
-/**
- ****************************************************************************************
- *
- * @file bt_ip_hal.h
- *
- * @brief Header file - BT STACK INTERFACE.
- *
- * Copyright (C) ListenAI 2020-2099
- *
- *
- ****************************************************************************************
- */
-
+/* Compatibility wrapper for the renamed platform header. */
 #ifndef BT_IP_HAL_H_
 #define BT_IP_HAL_H_
 
-/*
- * INCLUDE FILES
- ****************************************************************************************
- */
-/*
- * DEFINES
- ****************************************************************************************
- */
+#include "bt_platform.h"
 
-/*
- * ENUMERATIONS
- ****************************************************************************************
- */
-
-
-/*
- * GLOBAL VARIABLE DECLARATIONS
- ****************************************************************************************
- */
- 
-void bt_platform_init(uint32_t flag);
-void bt_platform_open(uint32_t flag);
-void bt_platform_close(uint32_t flag);
-
-
-/// @} BT STACK
-#endif // BT_BLE_IF_H_
+#endif /* BT_IP_HAL_H_ */

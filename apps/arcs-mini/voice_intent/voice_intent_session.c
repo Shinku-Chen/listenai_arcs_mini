@@ -36,6 +36,9 @@ static void voice_session_intent_on_preempted(void)
 
 	LOGI("VOICE_SESSION on_preempted: stop tts");
 	voice_player_tts_stop();
+	/* voice_player_tts_stop() 会递增 generation，底层 STOPPED 回调会被判为 stale 吞掉；
+	 * 这里显式补发 TTS_STOPED，避免 UI 停留在 speaking=1 而一直无法回到待机。 */
+	voice_msg_pub(VOICE_MSG_PLAYER_TTS_STOPED, NULL, 0);
 }
 
 static void voice_session_intent_on_resumed(void)

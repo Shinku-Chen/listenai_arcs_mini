@@ -22,19 +22,26 @@
 extern "C" {
 #endif
 
+#define EVENT_DBG 0
 #define EVENT_TAG "EVENT "
 #define EVENT_LOG(fmt, ...)      CLOG(EVENT_TAG fmt, ##__VA_ARGS__)
 #define EVENT_LOGE(fmt, ...)     do {if (cloglvl >= CLOG_LEVEL_ERROR)  { CLOG(EVENT_TAG "ERR "fmt,##__VA_ARGS__);}} while(0)
 #define EVENT_LOGW(fmt, ...)     do {if (cloglvl >= CLOG_LEVEL_WARN)   { CLOG(EVENT_TAG "WRN "fmt,##__VA_ARGS__);}} while(0)
 #define EVENT_LOGI(fmt, ...)     do {if (cloglvl >= CLOG_LEVEL_INFO)   { CLOG(EVENT_TAG "INF "fmt,##__VA_ARGS__);}} while(0)
+#if EVENT_DBG
 #define EVENT_LOGD(fmt, ...)     do {if (cloglvl >= CLOG_LEVEL_DEBUG)  { CLOG(EVENT_TAG "DBG "fmt,##__VA_ARGS__);}} while(0)
+#else
+#define EVENT_LOGD(fmt, ...)     do { } while(0)
+#endif
 
 
 #define EVENT_QUEUE_SIZE      16
-#ifndef CFG_EVENT_TASK_PRIORITY
-#define EVENT_TASK_PRIORITY   9
-#else
+#if defined(CFG_EVENT_TASK_PRIORITY)
 #define EVENT_TASK_PRIORITY   CFG_EVENT_TASK_PRIORITY
+#elif defined(CONFIG_ARCS_HAL_EVENT_TASK_PRIORITY)
+#define EVENT_TASK_PRIORITY   CONFIG_ARCS_HAL_EVENT_TASK_PRIORITY
+#else
+#define EVENT_TASK_PRIORITY   9
 #endif
 
 #ifndef CFG_EVENT_TASK_STACK_SIZE

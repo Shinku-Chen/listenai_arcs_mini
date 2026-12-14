@@ -1,0 +1,444 @@
+cmake_minimum_required(VERSION 3.5.0)
+project(lisa_player)
+
+set(CMAKE_INSTALL_PREFIX ${CMAKE_CURRENT_LIST_DIR}/output)
+
+execute_process(
+    COMMAND git show -s --pretty=format:%h
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+    OUTPUT_VARIABLE GIT_REVISION
+)
+
+message("Git Revision: ${GIT_REVISION}")
+add_definitions(-DGIT_REVISION=${GIT_REVISION})
+
+# LISA_PLAYER版本号定义
+# add_definitions(-DLISA_PLAYER_VERSION="1.0.15.1012")
+
+# MP3读取数据出错重试策略
+add_definitions(-D_MP3_DEMUX_ERR_DATA_RETRY_)
+
+# Enable MP3 decode
+add_definitions(-D_LISA_PLAYER_MP3_ENABLE_)
+if (LISA_PLAYER_DECODE_MP3_TYPE MATCHES minimp3)
+    message("Config: MP3 Decode use miniMP3")
+    # Enable minimp3
+    add_definitions(-DMINIMP3_IMPLEMENTATION)
+    # Decode Stack Size
+    add_definitions(-DDECODE_DATA_TD_STACK_SIZE=24576)
+elseif(LISA_PLAYER_DECODE_MP3_TYPE MATCHES helix)
+    message("Config: MP3 Decode use Helix MP3")
+    add_definitions(-DHELIXMP3)
+    # Decode Stack Size
+    add_definitions(-DDECODE_DATA_TD_STACK_SIZE=8192)
+endif()
+
+# 是否仅支持离线音频配置
+if (LISA_PLAYER_ONLY_OFFLINE MATCHES yes)
+    message("Config: Only Support Offline Audio")
+    add_definitions(-DONLY_OFFLINE=1)
+else()
+    message("Config: Support Online / Offline Audio")
+    add_definitions(-DONLY_OFFLINE=0)
+endif()
+
+# OGG 配置
+if (LISA_PLAYER_OGG_ENABLE MATCHES yes)
+    message("Config: Support OGG Format")
+    add_definitions(-D_LISA_PLAYER_OGG_ENABLE_)
+else()
+    message("Config: Not Support OGG Format")
+endif()
+
+# # FAAD 解码配置
+# if (LISA_PLAYER_DECODE_FAAD_ENABLE MATCHES yes)
+#     message("Config: Support FAAD Decode")
+# else()
+#     message("Config: Not Support FAAD Decode")
+# endif()
+
+add_definitions(-D_LISA_PLAYER_HLS_ENABLE_)
+add_definitions(-D_LISA_PLAYER_TS_ENABLE_)
+add_definitions(-D_LISA_PLAYER_PCM_ENABLE_)
+
+add_definitions("-Wall -g")
+add_definitions(-DHAVE_STDINT_H=1)
+add_definitions(-DHTTP_DO_NOT_USE_CUSTOM_CONFIG)
+option(BUILD_CLONE_SUBMODULES
+    "Set this to ON to automatically clone any required Git submodules. When OFF, submodules must be manually cloned."
+    ON)
+
+if(CROSS_PLATFORM_NAME MATCHES "R328-LINUX")
+    add_definitions(-DLISA_PLATFORM_TRACK)
+    add_definitions(-DR328_PLATFORM)
+elseif(CROSS_PLATFORM_NAME MATCHES "R528-LINUX")
+    add_definitions(-DLISA_PLATFORM_TRACK)
+    add_definitions(-DR528_PLATFORM)
+elseif(CROSS_PLATFORM_NAME MATCHES "F1C200-LINUX")
+    add_definitions(-DLISA_PLATFORM_TRACK)
+    add_definitions(-DF1C200_PLATFORM)
+elseif(CROSS_PLATFORM_NAME MATCHES "RK3506-LINUX")
+    add_definitions(-DLISA_PLATFORM_TRACK)
+    add_definitions(-DRK3506_PLATFORM)
+else()
+    add_definitions(-DLINUX_PLATFORM)
+endif()
+
+if (LISA_PLAYER_OGG_ENABLE MATCHES yes)
+    if(CROSS_PLATFORM_NAME MATCHES "R328-LINUX")
+        set(OGG_LIBRARY ${CMAKE_SOURCE_DIR}/third-party/libvorbis/libogg_r328/lib/libogg.a)
+        set(OGG_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/third-party/libvorbis/libogg_r328/include)
+    else()
+        set(OGG_LIBRARY ${CMAKE_SOURCE_DIR}/third-party/libvorbis/libogg/lib/libogg.a)
+        set(OGG_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/third-party/libvorbis/libogg/include)
+    endif()
+endif()
+
+file(GLOB_RECURSE STREAM_SRC "./stream/*.c")
+file(GLOB_RECURSE AVFORMAT_SRC "./avformat/*.c")
+file(GLOB_RECURSE AVFORMAT_DEMUX_SRC "./avformat/demux/*.c")
+file(GLOB_RECURSE AVFORMAT_PROBE_SRC "./avformat/probe/*.c")
+file(GLOB_RECURSE SCHEDULE_SRC "./schedule/*.c")
+file(GLOB_RECURSE UTILS_SRC "./utils/*.c")
+
+file(GLOB_RECURSE INTERFACE_HEADER "./include/*.h")
+
+include_directories(./)
+include_directories(./avformat/demux)
+include_directories(./avformat/probe)
+include_directories(./avformat)
+include_directories(./include)
+include_directories(./lisa_porting/linux/include/queue)
+include_directories(./lisa_porting/linux/include/lisa_os)
+include_directories(./lisa_porting/linux/include/lisa_log)
+include_directories(./lisa_porting/linux/include/lisa_common)
+include_directories(./schedule)
+include_directories(./stream)
+include_directories(./utils)
+include_directories(./third-party/speexdsp)
+include_directories(./third-party/mempool/include)
+include_directories(./third-party/mp3dec/include)
+include_directories(${TOOLCHAIN_PATH}/include)
+
+# Build lisa_porting
+add_subdirectory(lisa_porting/linux)
+add_subdirectory(./third-party/mempool)
+# 仅能播放离线音频情况下, 不需要编译网络相关库
+if (NOT LISA_PLAYER_ONLY_OFFLINE MATCHES yes)
+    if(CROSS_PLATFORM_NAME MATCHES "R528-LINUX")
+        message("R528 platform use system mbedTLS library")
+    elseif(CROSS_PLATFORM_NAME MATCHES "F1C200-LINUX")
+        message("F1C200 platform use system mbedTLS library")
+    elseif(CROSS_PLATFORM_NAME MATCHES "R328-LINUX")
+        message("R328 platform use system mbedTLS library")
+        # Haier-AC mbedtls 没开 MBEDTLS_CERTS_C, 暂使用third-party里默认的mbedtls代码
+        # add_subdirectory(./third-party/mbedtls)
+    elseif(CROSS_PLATFORM_NAME MATCHES "RK3506-LINUX")
+        message("RK3506 platform use my own mbedTLS library")
+        add_subdirectory(./third-party/mbedtls)
+    else()
+        message("Normal Cross Platform")
+        add_subdirectory(./third-party/mbedtls)
+    endif()
+    add_subdirectory(./third-party/coreHTTP)
+    add_subdirectory(./third-party/http_ssl)
+endif()
+
+if (LISA_PLAYER_OGG_ENABLE MATCHES yes)
+    add_subdirectory(./third-party/libvorbis)
+endif()
+
+# Build track
+add_subdirectory(track)
+
+if(CROSS_PLATFORM_NAME MATCHES "R328-LINUX")
+    # link_directories(${STAGING_DIR}/usr/lib)
+    # include_directories(${STAGING_DIR}/usr/include)
+    if (LISA_PLAYER_DECODE_MP3_TYPE MATCHES helix)
+        include_directories(${CMAKE_SOURCE_DIR}/third-party/mp3dec/lib/r328)
+        link_directories(${CMAKE_SOURCE_DIR}/third-party/mp3dec/lib/r328)
+    endif()
+    # if (LISA_PLAYER_DECODE_FAAD_ENABLE MATCHES yes)
+    #     link_directories(${CMAKE_SOURCE_DIR}/third-party/faad2/lib/r328)
+    # endif()
+    link_directories(${CMAKE_SOURCE_DIR}/third-party/speexdsp/lib/r328)
+    if (LISA_PLAYER_OGG_ENABLE MATCHES yes)
+        include_directories(${CMAKE_SOURCE_DIR}/third-party/libvorbis/libogg_r328/include)
+        link_directories(${CMAKE_SOURCE_DIR}/third-party/libvorbis/libogg_r328/lib)
+    endif()
+elseif(CROSS_PLATFORM_NAME MATCHES "R528-LINUX")
+    if (LISA_PLAYER_DECODE_MP3_TYPE MATCHES helix)
+        include_directories(${CMAKE_SOURCE_DIR}/third-party/mp3dec/lib/r528)
+        link_directories(${CMAKE_SOURCE_DIR}/third-party/mp3dec/lib/r528)
+    endif()
+    link_directories(${TOOLCHAIN_PATH}/lib)
+    # if (LISA_PLAYER_DECODE_FAAD_ENABLE MATCHES yes)
+    #     link_directories(${CMAKE_SOURCE_DIR}/third-party/faad2/lib/r528)
+    # endif()
+    link_directories(${CMAKE_SOURCE_DIR}/third-party/speexdsp/lib/r528)
+elseif(CROSS_PLATFORM_NAME MATCHES "F1C200-LINUX")
+    if (LISA_PLAYER_DECODE_MP3_TYPE MATCHES helix)
+        include_directories(${CMAKE_SOURCE_DIR}/third-party/mp3dec/lib/f1c200)
+        link_directories(${CMAKE_SOURCE_DIR}/third-party/mp3dec/lib/f1c200)
+    endif()
+    link_directories(${TOOLCHAIN_PATH}/lib)
+    link_directories(${CMAKE_SOURCE_DIR}/third-party/speexdsp/lib/f1c200)
+elseif(CROSS_PLATFORM_NAME MATCHES "RK3506-LINUX")
+    if (LISA_PLAYER_DECODE_MP3_TYPE MATCHES helix)
+        include_directories(${CMAKE_SOURCE_DIR}/third-party/mp3dec/lib/rk3506)
+        link_directories(${CMAKE_SOURCE_DIR}/third-party/mp3dec/lib/rk3506)
+    endif()
+    link_directories(${TOOLCHAIN_PATH}/lib)
+    # if (LISA_PLAYER_DECODE_FAAD_ENABLE MATCHES yes)
+    #     link_directories(${CMAKE_SOURCE_DIR}/third-party/faad2/lib/rk3506)
+    # endif()
+    link_directories(${CMAKE_SOURCE_DIR}/third-party/speexdsp/lib/rk3506)
+else()
+    if (LISA_PLAYER_DECODE_MP3_TYPE MATCHES helix)
+        include_directories(${CMAKE_SOURCE_DIR}/third-party/mp3dec/lib/linux)
+        link_directories(${CMAKE_SOURCE_DIR}/third-party/mp3dec/lib/linux)
+    endif()
+    # if (LISA_PLAYER_DECODE_FAAD_ENABLE MATCHES yes)
+    #     link_directories(${CMAKE_SOURCE_DIR}/third-party/faad2/lib/linux)
+    # endif()
+    link_directories(${CMAKE_SOURCE_DIR}/third-party/speexdsp/lib/linux)
+
+    if (LISA_PLAYER_OGG_ENABLE MATCHES yes)
+        include_directories(${CMAKE_SOURCE_DIR}/third-party/libvorbis/libogg/include)
+        link_directories(${CMAKE_SOURCE_DIR}/third-party/libvorbis/libogg/lib)
+    endif()
+endif()
+
+add_library(
+    ${PROJECT_NAME} SHARED
+    ${STREAM_SRC}
+    ${AVFORMAT_SRC}
+    ${AVFORMAT_DEMUX_SRC}
+    ${AVFORMAT_PROBE_SRC}
+    ${SCHEDULE_SRC}
+    ${UTILS_SRC}
+)
+
+target_link_libraries(${PROJECT_NAME} lisa_porting)
+if (NOT LISA_PLAYER_ONLY_OFFLINE MATCHES yes)
+    target_link_libraries(${PROJECT_NAME} coreHTTP)
+    target_link_libraries(${PROJECT_NAME} http_ssl)
+endif()
+target_link_libraries(${PROJECT_NAME} mempool)
+if (LISA_PLAYER_DECODE_MP3_TYPE MATCHES helix)
+    target_link_libraries(${PROJECT_NAME} mp3dec)
+endif()
+target_link_libraries(${PROJECT_NAME} libSpeexDSP.a)
+target_link_libraries(${PROJECT_NAME} m)
+if (LISA_PLAYER_OGG_ENABLE MATCHES yes)
+    target_link_libraries(${PROJECT_NAME} vorbis)
+    target_link_libraries(${PROJECT_NAME} vorbisfile)
+    target_link_libraries(${PROJECT_NAME} libogg.a)
+endif()
+
+
+target_link_libraries(${PROJECT_NAME} platform_track)
+
+if (LISA_PLAYER_DEMO MATCHES yes)
+    # 编译Demo
+    set(DEMONAME player_demo)
+    add_executable(${DEMONAME} demo/main.c)
+    target_compile_options(
+        ${DEMONAME} PUBLIC
+        -Wl,-rpath-link=${TOOLCHAIN_PATH}/lib
+    )
+
+    target_link_libraries(${DEMONAME} ${PROJECT_NAME})
+    target_link_libraries(${DEMONAME} lisa_porting)
+    target_link_libraries(${DEMONAME} mempool)
+    target_link_libraries(${DEMONAME} m)
+    target_link_libraries(${DEMONAME} rt)
+    target_link_libraries(${DEMONAME} dl)
+    target_link_libraries(${DEMONAME} asound)
+    if(CROSS_PLATFORM_NAME MATCHES "R528-LINUX")
+        if (LISA_PLAYER_DECODE_MP3_TYPE MATCHES helix)
+            target_link_libraries(${DEMONAME} mp3dec)
+        endif()
+        if (NOT LISA_PLAYER_ONLY_OFFLINE MATCHES yes)
+            target_link_libraries(${DEMONAME} mbedtls)
+            target_link_libraries(${DEMONAME} mbedcrypto)
+            target_link_libraries(${DEMONAME} mbedx509)
+        endif()
+    elseif(CROSS_PLATFORM_NAME MATCHES "R328-LINUX")
+        if (LISA_PLAYER_DECODE_MP3_TYPE MATCHES helix)
+            target_link_libraries(${DEMONAME} mp3dec)
+        endif()
+        if (NOT LISA_PLAYER_ONLY_OFFLINE MATCHES yes)
+            target_link_libraries(${DEMONAME} mbedtls)
+            target_link_libraries(${DEMONAME} mbedcrypto)
+            target_link_libraries(${DEMONAME} mbedx509)
+        endif()
+    elseif(CROSS_PLATFORM_NAME MATCHES "F1C200-LINUX")
+        if (LISA_PLAYER_DECODE_MP3_TYPE MATCHES helix)
+            target_link_libraries(${DEMONAME} mp3dec)
+        endif()
+        if (NOT LISA_PLAYER_ONLY_OFFLINE MATCHES yes)
+            target_link_libraries(${DEMONAME} mbedtls)
+            target_link_libraries(${DEMONAME} mbedcrypto)
+            target_link_libraries(${DEMONAME} mbedx509)
+        endif()
+    elseif(CROSS_PLATFORM_NAME MATCHES "RK3506-LINUX")
+        if (LISA_PLAYER_DECODE_MP3_TYPE MATCHES helix)
+            target_link_libraries(${DEMONAME} mp3dec)
+        endif()
+        if (NOT LISA_PLAYER_ONLY_OFFLINE MATCHES yes)
+            target_link_libraries(${DEMONAME} mbedtls)
+        endif()
+    endif()
+    target_include_directories(
+        ${DEMONAME} PRIVATE
+        ${TOOLCHAIN_PATH}/include
+    )
+
+    target_link_libraries(${DEMONAME} platform_track)
+endif()
+
+if (LISA_PLAYER_FIXBUG_TEST MATCHES yes)
+    # 编译Demo
+    set(DEMONAME player_fixbug_test)
+    link_directories(${CMAKE_CURRENT_SOURCE_DIR}/third-party/faad2/lib/r528)
+
+    add_executable(${DEMONAME} player_fixbug_test.c)
+    target_compile_options(
+        ${DEMONAME} PUBLIC
+        -Wl,-rpath-link=${TOOLCHAIN_PATH}/lib
+    )
+
+    # 注意: 此处如果需要使用FAAD2库,其依赖关闭必须在liblisa_player.so前面
+    # target_link_libraries(${DEMONAME} FAAD2)
+    target_link_libraries(${DEMONAME} ${PROJECT_NAME})
+    target_link_libraries(${DEMONAME} lisa_porting)
+    target_link_libraries(${DEMONAME} mempool)
+    target_link_libraries(${DEMONAME} m)
+    target_link_libraries(${DEMONAME} rt)
+    target_link_libraries(${DEMONAME} dl)
+    target_link_libraries(${DEMONAME} asound)
+    if(CROSS_PLATFORM_NAME MATCHES "R528-LINUX")
+        if (LISA_PLAYER_DECODE_MP3_TYPE MATCHES helix)
+            target_link_libraries(${DEMONAME} mp3dec)
+        endif()
+        if (NOT LISA_PLAYER_ONLY_OFFLINE MATCHES yes)
+            target_link_libraries(${DEMONAME} mbedtls)
+            target_link_libraries(${DEMONAME} mbedcrypto)
+            target_link_libraries(${DEMONAME} mbedx509)
+        endif()
+    elseif(CROSS_PLATFORM_NAME MATCHES "R328-LINUX")
+        if (LISA_PLAYER_DECODE_MP3_TYPE MATCHES helix)
+            target_link_libraries(${DEMONAME} mp3dec)
+        endif()
+        if (NOT LISA_PLAYER_ONLY_OFFLINE MATCHES yes)
+            target_link_libraries(${DEMONAME} mbedtls)
+            target_link_libraries(${DEMONAME} mbedcrypto)
+            target_link_libraries(${DEMONAME} mbedx509)
+        endif()
+    elseif(CROSS_PLATFORM_NAME MATCHES "RK3506-LINUX")
+        if (LISA_PLAYER_DECODE_MP3_TYPE MATCHES helix)
+            target_link_libraries(${DEMONAME} mp3dec)
+        endif()
+        if (NOT LISA_PLAYER_ONLY_OFFLINE MATCHES yes)
+            target_link_libraries(${DEMONAME} mbedtls)
+        endif()
+    endif()
+    target_include_directories(
+        ${DEMONAME} PRIVATE
+        ${TOOLCHAIN_PATH}/include
+    )
+
+    target_link_libraries(${DEMONAME} platform_track)
+endif()
+
+if (LISA_PLAYER_LOOP_DEMO MATCHES yes)
+    # 编译Loop Play Demo
+    set(DEMO_LOOP_PLAY player_loop_demo)
+    add_executable(${DEMO_LOOP_PLAY} demo/player_demo_loop_play.c)
+
+    # 编译Demo
+    link_directories(${CMAKE_CURRENT_SOURCE_DIR}/third-party/faad2/lib/r528)
+
+    target_compile_options(
+        ${DEMO_LOOP_PLAY} PUBLIC
+        -Wl,-rpath-link=${TOOLCHAIN_PATH}/lib
+    )
+
+    # 注意: 此处如果需要使用FAAD2库,其依赖关闭必须在liblisa_player.so前面
+    target_link_libraries(${DEMO_LOOP_PLAY} FAAD2)
+    target_link_libraries(${DEMO_LOOP_PLAY} ${PROJECT_NAME})
+    target_link_libraries(${DEMO_LOOP_PLAY} lisa_porting)
+    target_link_libraries(${DEMO_LOOP_PLAY} mempool)
+    target_link_libraries(${DEMO_LOOP_PLAY} m)
+    target_link_libraries(${DEMO_LOOP_PLAY} rt)
+    target_link_libraries(${DEMO_LOOP_PLAY} dl)
+    target_link_libraries(${DEMO_LOOP_PLAY} asound)
+    if(CROSS_PLATFORM_NAME MATCHES "R528-LINUX")
+        if (LISA_PLAYER_DECODE_MP3_TYPE MATCHES helix)
+            target_link_libraries(${DEMO_LOOP_PLAY} mp3dec)
+        endif()
+        if (NOT LISA_PLAYER_ONLY_OFFLINE MATCHES yes)
+            target_link_libraries(${DEMO_LOOP_PLAY} mbedtls)
+            target_link_libraries(${DEMO_LOOP_PLAY} mbedcrypto)
+            target_link_libraries(${DEMO_LOOP_PLAY} mbedx509)
+        endif()
+    elseif(CROSS_PLATFORM_NAME MATCHES "R328-LINUX")
+        if (LISA_PLAYER_DECODE_MP3_TYPE MATCHES helix)
+            target_link_libraries(${DEMO_LOOP_PLAY} mp3dec)
+        endif()
+        if (NOT LISA_PLAYER_ONLY_OFFLINE MATCHES yes)
+            target_link_libraries(${DEMO_LOOP_PLAY} mbedtls)
+            target_link_libraries(${DEMO_LOOP_PLAY} mbedcrypto)
+            target_link_libraries(${DEMO_LOOP_PLAY} mbedx509)
+        endif()
+    elseif(CROSS_PLATFORM_NAME MATCHES "RK3506-LINUX")
+        if (LISA_PLAYER_DECODE_MP3_TYPE MATCHES helix)
+            target_link_libraries(${DEMO_LOOP_PLAY} mp3dec)
+        endif()
+        if (NOT LISA_PLAYER_ONLY_OFFLINE MATCHES yes)
+            target_link_libraries(${DEMO_LOOP_PLAY} mbedtls)
+        endif()
+    endif()
+    target_include_directories(
+        ${DEMO_LOOP_PLAY} PRIVATE
+        ${TOOLCHAIN_PATH}/include
+    )
+
+    target_link_libraries(${DEMO_LOOP_PLAY} platform_track)
+endif()
+
+if (LISA_PLAYER_TEST_DEMO MATCHES yes)
+    # 编译Play Test
+    set(PLAYER_TEST player-test)
+    add_executable(${PLAYER_TEST} demo/player_test.c)
+    target_link_libraries(${PLAYER_TEST} ${PROJECT_NAME})
+    target_link_libraries(${PLAYER_TEST} lisa_porting)
+    target_link_libraries(${PLAYER_TEST} m)
+    target_link_libraries(${PLAYER_TEST} platform_track)
+
+    # 编译Seek Demo
+    set(DEMO_SEEK player-demo-seek)
+    add_executable(${DEMO_SEEK} demo/player_demo_seek.c)
+    target_link_libraries(${DEMO_SEEK} ${PROJECT_NAME})
+    target_link_libraries(${DEMO_SEEK} lisa_porting)
+    target_link_libraries(${DEMO_SEEK} m)
+    target_link_libraries(${DEMO_SEEK} platform_track)
+
+    # 编译Queue Buffer Test
+    # set(DEMO_QUE_BUF queue_buf_test)
+    # add_executable(${DEMO_QUE_BUF} demo/queue_buffer_test.c)
+    # target_link_libraries(${DEMO_QUE_BUF} ${PROJECT_NAME})
+    # target_link_libraries(${DEMO_QUE_BUF} lisa_porting)
+    # target_link_libraries(${DEMO_QUE_BUF} m)
+endif()
+
+# 安装
+install(TARGETS ${PROJECT_NAME} ${DEMONAME} ${DEMO_LOOP_PLAY} ${DEMO_SEEK} ${DEMO_QUE_BUF}
+    # ARCHIVE DESTINATION lib
+    LIBRARY DESTINATION lib
+    RUNTIME DESTINATION bin
+    PUBLIC_HEADER DESTINATION include
+)
+# install(FILES ./schedule/track/audio_track.h DESTINATION include/track)
+# install(FILES ./schedule/track/platform_track.h DESTINATION include/track)

@@ -42,10 +42,27 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+/* rf_entry.params.version is the RF_OPS API version (NOT hardware revision).
+ * Bump it whenever a new field is appended to struct rf_ops, so that a wifi
+ * lib built against a newer rf_drv.h can probe it at runtime and decide
+ * whether the new field exists in the arcs it is linked against.
+ *   1: baseline (no dpd_cali_from_nv)
+ *   2: + dpd_cali_from_nv
+ * Older arcs that still returns 1 (the historical rf_get_version() value) is
+ * correctly detected as "baseline" without needing a recompile. */
+#define RF_OPS_API_VER_BASE         1
+#define RF_OPS_API_VER_DPD_FROM_NV  2
+#define RF_OPS_API_VER_CURRENT      RF_OPS_API_VER_DPD_FROM_NV
+
 typedef struct rf_params {
     uint8_t version;
     uint8_t init_done;
 } RF_PARAMS, *P_RF_PARAMS;
+
+/* Unified cross-platform accessor: arcs uses params.version (reused as the API
+ * version), apus uses a dedicated params.api_version. wifi lib (rwnx.c) calls
+ * this macro so the same source builds on both platforms. */
+#define RF_ENTRY_API_VERSION(entry) ((entry).params.version)
 
 enum {
     RF_MODE_WIFI,
@@ -71,6 +88,7 @@ typedef const struct rf_ops {
     int32_t (*calc_temp)(float vptat);
     bool (*temp_rf_por_config)(int32_t temp, bool realtime);
     uint32_t (*get_wf_factory_partition_addr)(void);
+    bool (*dpd_cali_from_nv)(void);
 } RF_OPS, *P_RF_OPS;
 
 typedef struct rf_entry {
@@ -79,6 +97,8 @@ typedef struct rf_entry {
 } RF_ENTRY, *P_RF_ENTRY;
 
 extern RF_ENTRY rf_entry;
+
+#define SIGN(q, bit) (((q) >= (1 << (bit) >> 1)) ? ((q) - (1 << (bit))) : (q))
 
 /*
  * FUNCTIONS DECLARATION
@@ -103,6 +123,27 @@ bool rf_por_temp_config(int32_t temp, uint32_t ref);
 bool rf_por_temp_config(int32_t temp);
 void rf_pa_bias_config(uint32_t ref, int32_t temp);
 #endif
+
+/* Runtime override of the temperature compensation tables.
+ * Row count is board-locked; rf_temp_reg_map_set() rejects a row_cnt that does
+ * not match the compiled table. After overriding, replay POR via
+ * ls_temp_rf_por_config(temp, true) to apply immediately. Returns 0 on success,
+ * -1 on bad args. */
+int rf_temp_reg_map_set(const int8_t (*rows)[2], uint8_t row_cnt);
+int rf_temp_reg_map_set_row(uint8_t idx, int8_t c0, int8_t c1);
+int rf_temp_reg_bt_map_set(const int8_t (*rows)[2], uint8_t row_cnt);
+int rf_temp_reg_bt_map_set_row(uint8_t idx, int8_t c0, int8_t c1);
+
+/* Apply compile-time single-row overrides from Makefile
+ * (CFG_TEMP_REG_MAP_ROW_<idx>). No-op when no row macros are defined.
+ * RF_BOARD_VER==2 never reaches here: nv_fixzone_apply_temp_reg_map() is
+ * guarded by #if. Called from nv_fixzone_load_rf_config() as the golden
+ * fallback when NV has no table. */
+void rf_temp_reg_map_apply_overrides(void);
+/* BT counterpart: CFG_TEMP_REG_BT_MAP_ROW_<idx>. Same golden-fallback role for
+ * the BT temperature compensation table. RF_BOARD_VER==2 never reaches here
+ * (no temp_reg_bt_map on that board; nv_fixzone_apply_temp_reg_map() guarded). */
+void rf_temp_reg_bt_map_apply_overrides(void);
 int32_t ls_rf_suspend(int32_t rf_mode, int32_t power_off);
 int32_t ls_rf_resume(int32_t rf_mode, int32_t power_off);
 void wf_crm_rcclkforce_setf(uint8_t rcclkforce);
@@ -111,5 +152,7 @@ extern void rf_set_channel_sx(uint16_t freq);
 
 void rf_start_test_tone(uint16_t channel, uint8_t power);
 void rf_stop_test_tone(void);
+void rf_set_tx_power(uint8_t power);
+
 
 #endif//_RF_DRV_H_
